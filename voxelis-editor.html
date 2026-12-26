@@ -1,20 +1,705 @@
 <!doctype html>
 <html lang="en">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Voxelis Editor - file.rbx</title>
-  <link rel="stylesheet" href="assets/style.css">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Voxelis Editor - file.rbx</title>
+<link rel="stylesheet" href="assets/style.css">
+<link rel="stylesheet" href="assets/tools.css">
 </head>
-<body>
+<body class="wide">
 <main>
-  <h1>Voxelis Editor</h1>
-  <p class="lead">File.rbx tool</p>
-  <div class="panel">
-    <!-- TOOL: replace this paragraph with the tool's code -->
-    <p>This tool has not been moved over yet.</p>
+<div class="page-head"><h1>Voxelis Editor</h1><p class="lead">Slice a 3D model (GLB or OBJ) into stacked PNG layers.</p></div>
+<div class="app">
+  <aside class="sidebar">
+    
+
+    <p class="steps">
+      <strong>1</strong> Import — box matches the model.<br/>
+      <strong>2</strong> Optional — drag a footprint, set floor/ceiling Y.<br/>
+      <strong>3</strong> Export — ZIP of one PNG per layer, bottom to top.
+    </p>
+
+    <div class="row">
+      <button type="button" class="btn" id="btn-import">Import model</button>
+      <button type="button" class="btn" id="btn-top" disabled>Top view</button>
+    </div>
+    <input type="file" id="file-input" accept=".glb,.obj"/>
+
+    <div>
+      <div class="panel-label">Slice &amp; height</div>
+      <div class="stack">
+        <div class="field">
+          <label for="layer-count">Number of layers</label>
+          <input type="number" id="layer-count" min="1" max="128" value="20" disabled/>
+        </div>
+        <div class="field">
+          <label for="y-min">Floor Y</label>
+          <input type="number" id="y-min" step="any" disabled/>
+        </div>
+        <div class="field">
+          <label for="y-max">Ceiling Y</label>
+          <input type="number" id="y-max" step="any" disabled/>
+        </div>
+      </div>
+    </div>
+
+    <div>
+      <div class="panel-label">Export resolution</div>
+      <div class="size-row">
+        <input type="number" id="export-w" min="64" max="4096" value="1024" disabled/>
+        <span class="x-label">×</span>
+        <input type="number" id="export-h" min="64" max="4096" value="1024" disabled/>
+      </div>
+      <p class="hint" style="margin-top:5px">Letterboxed — model never stretched. Transparent padding fills gaps.</p>
+    </div>
+
+    <div>
+      <div class="panel-label">Footprint (top view)</div>
+      <div class="row">
+        <button type="button" class="btn" id="btn-draw" disabled>Redraw footprint</button>
+        <button type="button" class="btn" id="btn-fit" disabled>Fit to model</button>
+      </div>
+      <p class="hint" style="margin-top:5px">Redraw: drag on ground. Orbit: drag / scroll.</p>
+    </div>
+
+    <!-- Colour & tone dropdown -->
+    <div class="dropdown-section" id="dd-tone">
+      <div class="dropdown-header" id="dd-tone-hdr">
+        <span class="dropdown-label">Colour &amp; tone</span>
+        <span class="arrow">▶</span>
+      </div>
+      <div class="dropdown-body" id="dd-tone-body">
+        <div class="slider-field">
+          <div class="slider-header"><label for="sl-brightness">Brightness</label><span class="val" id="val-brightness">100%</span></div>
+          <input type="range" id="sl-brightness" min="20" max="200" step="1" value="100" disabled/>
+        </div>
+        <div class="slider-field">
+          <div class="slider-header"><label for="sl-contrast">Contrast</label><span class="val" id="val-contrast">100%</span></div>
+          <input type="range" id="sl-contrast" min="50" max="200" step="1" value="100" disabled/>
+        </div>
+        <div class="slider-field">
+          <div class="slider-header"><label for="sl-saturation">Saturation</label><span class="val" id="val-saturation">100%</span></div>
+          <input type="range" id="sl-saturation" min="0" max="200" step="1" value="100" disabled/>
+        </div>
+        <div class="slider-field">
+          <div class="slider-header"><label for="sl-hue">Hue shift</label><span class="val" id="val-hue">0°</span></div>
+          <input type="range" id="sl-hue" min="-180" max="180" step="1" value="0" disabled/>
+        </div>
+        <div class="slider-field">
+          <div class="slider-header"><label for="sl-exposure">Exposure</label><span class="val" id="val-exposure">1.05</span></div>
+          <input type="range" id="sl-exposure" min="0.1" max="3" step="0.01" value="1.05" disabled/>
+        </div>
+        <button type="button" class="btn btn-main" id="btn-reset-render" disabled style="margin-top:2px">Reset</button>
+      </div>
+    </div>
+
+    <div class="divider"></div>
+
+    <button type="button" class="btn btn-main" id="btn-export" disabled>Export layer stack (ZIP)</button>
+
+    <div class="metrics" id="metrics">No model loaded.</div>
+    <p class="keys"><kbd>T</kbd> top view · <kbd>E</kbd> export</p>
+  </aside>
+
+  <div class="stage" id="view-root">
+    <div id="canvas-container"></div>
+    <div class="empty" id="empty">
+      <p>Open or drop a file<span>GLB · OBJ</span></p>
+    </div>
   </div>
+
+  <div class="foot">
+    <span id="status-left">—</span>
+    <div class="prog" id="progress-wrap" aria-hidden="true">
+      <i id="prog-bar" style="--p:0%"></i>
+      <span id="progress-label"></span>
+    </div>
+    <span><span class="name" id="stat-name">—</span> · <span id="stat-tris">0</span> tris</span>
+  </div>
+</div>
 </main>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://unpkg.com/three@0.170.0/build/three.module.js",
+    "three/addons/": "https://unpkg.com/three@0.170.0/examples/jsm/",
+    "jszip": "https://cdn.jsdelivr.net/npm/jszip@3.10.1/+esm"
+  }
+}
+</script>
+<script type="module">
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { OBJLoader } from "three/addons/loaders/OBJLoader.js";
+import JSZip from "jszip";
+
+const container    = document.getElementById("canvas-container");
+const viewRoot     = document.getElementById("view-root");
+const fileInput    = document.getElementById("file-input");
+const empty        = document.getElementById("empty");
+const statusLeft   = document.getElementById("status-left");
+const statName     = document.getElementById("stat-name");
+const statTris     = document.getElementById("stat-tris");
+const btnImport    = document.getElementById("btn-import");
+const btnDraw      = document.getElementById("btn-draw");
+const btnFit       = document.getElementById("btn-fit");
+const btnExport    = document.getElementById("btn-export");
+const btnTop       = document.getElementById("btn-top");
+const btnResetRender = document.getElementById("btn-reset-render");
+const inputYmin    = document.getElementById("y-min");
+const inputYmax    = document.getElementById("y-max");
+const inputLayerCount = document.getElementById("layer-count");
+const inputExpW    = document.getElementById("export-w");
+const inputExpH    = document.getElementById("export-h");
+const metricsEl    = document.getElementById("metrics");
+const progressWrap = document.getElementById("progress-wrap");
+const progBar      = document.getElementById("prog-bar");
+const progressLabel = document.getElementById("progress-label");
+
+const slExposure   = document.getElementById("sl-exposure");
+const slSat        = document.getElementById("sl-saturation");
+const slContrast   = document.getElementById("sl-contrast");
+const slBrightness = document.getElementById("sl-brightness");
+const slHue        = document.getElementById("sl-hue");
+const valExposure  = document.getElementById("val-exposure");
+const valSat       = document.getElementById("val-saturation");
+const valContrast  = document.getElementById("val-contrast");
+const valBrightness= document.getElementById("val-brightness");
+const valHue       = document.getElementById("val-hue");
+
+// Dropdown toggle
+document.getElementById("dd-tone-hdr").addEventListener("click", () => {
+  const hdr  = document.getElementById("dd-tone-hdr");
+  const body = document.getElementById("dd-tone-body");
+  hdr.classList.toggle("open");
+  body.classList.toggle("open");
+});
+
+const DEFAULTS = { exposure: 1.05, saturation: 100, contrast: 100, brightness: 100, hue: 0 };
+
+let scene, camera, renderer, controls;
+let orthoCamera;
+let grid, currentRoot = null;
+const _proj = new THREE.Vector3();
+const _plane = new THREE.Plane();
+const _hit   = new THREE.Vector3();
+const raycaster = new THREE.Raycaster();
+const ndc = new THREE.Vector2();
+
+let groundY = 0;
+const exportBox = new THREE.Box3();
+let hasModel = false;
+let boxHelper = null;
+let modelBox = new THREE.Box3();
+
+let selectMode = false;
+let isDrawing = false;
+let drawStart = null;
+let drawRect  = null;
+let drawYLo = 0, drawYHi = 0;
+let footprintDidChange = false;
+
+// Uniform top-down light
+let sunLight, ambientLight;
+
+function getLayerCount() {
+  const n = parseInt(inputLayerCount.value, 10);
+  return Number.isFinite(n) ? Math.min(128, Math.max(1, n)) : 20;
+}
+function getExportW() { const v = parseInt(inputExpW.value, 10); return Number.isFinite(v) ? Math.max(64, Math.min(4096, v)) : 1024; }
+function getExportH() { const v = parseInt(inputExpH.value, 10); return Number.isFinite(v) ? Math.max(64, Math.min(4096, v)) : 1024; }
+
+function addLights() {
+  // Even top-down lighting for voxel/Minecraft models
+  ambientLight = new THREE.AmbientLight(0xffffff, 1.4);
+  scene.add(ambientLight);
+
+  sunLight = new THREE.DirectionalLight(0xffffff, 0.9);
+  sunLight.position.set(0, 100, 0);
+  sunLight.castShadow = false;
+  scene.add(sunLight);
+
+  // Slight angle fill so depth reads without harsh shadows
+  const fill = new THREE.DirectionalLight(0xd0e4ff, 0.35);
+  fill.position.set(-1, 2, 1);
+  scene.add(fill);
+}
+
+function applyLightingValues() {
+  if (!renderer) return;
+  renderer.toneMappingExposure = parseFloat(slExposure.value);
+}
+
+function applyCSSFilter() {
+  const sat = parseInt(slSat.value);
+  const con = parseInt(slContrast.value);
+  const bri = parseInt(slBrightness.value);
+  const hue = parseInt(slHue.value);
+  renderer.domElement.style.filter =
+    `saturate(${sat}%) contrast(${con}%) brightness(${bri}%) hue-rotate(${hue}deg)`;
+}
+
+function syncSliderLabel(slider, label, fmt) {
+  slider.addEventListener("input", () => { label.textContent = fmt(slider.value); });
+}
+
+function bindRenderControls() {
+  slExposure.addEventListener("input", applyLightingValues);
+  [slSat, slContrast, slBrightness, slHue].forEach(sl => sl.addEventListener("input", applyCSSFilter));
+  syncSliderLabel(slExposure,   valExposure,   v => parseFloat(v).toFixed(2));
+  syncSliderLabel(slSat,        valSat,        v => `${v}%`);
+  syncSliderLabel(slContrast,   valContrast,   v => `${v}%`);
+  syncSliderLabel(slBrightness, valBrightness, v => `${v}%`);
+  syncSliderLabel(slHue,        valHue,        v => `${v}°`);
+  btnResetRender.addEventListener("click", resetRenderSettings);
+}
+
+function resetRenderSettings() {
+  slExposure.value   = DEFAULTS.exposure;
+  slSat.value        = DEFAULTS.saturation;
+  slContrast.value   = DEFAULTS.contrast;
+  slBrightness.value = DEFAULTS.brightness;
+  slHue.value        = DEFAULTS.hue;
+  valExposure.textContent   = DEFAULTS.exposure.toFixed(2);
+  valSat.textContent        = "100%";
+  valContrast.textContent   = "100%";
+  valBrightness.textContent = "100%";
+  valHue.textContent        = "0°";
+  applyLightingValues();
+  applyCSSFilter();
+  statusLeft.textContent = "Render settings reset.";
+}
+
+function enableRenderControls(on) {
+  [slExposure, slSat, slContrast, slBrightness, slHue].forEach(sl => sl.disabled = !on);
+  [inputExpW, inputExpH].forEach(el => el.disabled = !on);
+  btnResetRender.disabled = !on;
+}
+
+function syncBoxHelper() {
+  if (boxHelper) { scene.remove(boxHelper); boxHelper.geometry?.dispose(); boxHelper.material?.dispose(); boxHelper = null; }
+  if (!hasModel || exportBox.isEmpty()) return;
+  boxHelper = new THREE.Box3Helper(exportBox, isDrawing ? 0x9c7240 : 0xcccccc);
+  scene.add(boxHelper);
+}
+
+function setYInputsFromBox() {
+  inputYmin.value = exportBox.min.y.toFixed(4);
+  inputYmax.value = exportBox.max.y.toFixed(4);
+}
+
+function readYInputsIntoBox() {
+  if (!hasModel) return;
+  const a = parseFloat(inputYmin.value), b = parseFloat(inputYmax.value);
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return;
+  exportBox.min.y = Math.min(a, b); exportBox.max.y = Math.max(a, b);
+  syncBoxHelper(); updateMetrics();
+}
+
+function fitExportBoxToModel() {
+  if (!hasModel) return;
+  exportBox.copy(modelBox);
+  setYInputsFromBox(); syncBoxHelper(); updateMetrics();
+  statusLeft.textContent = "Bounds reset to model.";
+}
+
+function updateMetrics() {
+  if (!hasModel || exportBox.isEmpty()) { metricsEl.textContent = "No model loaded."; return; }
+  const layers = getLayerCount();
+  const ySpan  = Math.max(exportBox.max.y - exportBox.min.y, 1e-9);
+  const ew = getExportW(), eh = getExportH();
+  metricsEl.innerHTML =
+    `ΔY <span class="v">${(ySpan/layers).toFixed(5)}</span> · ` +
+    `<span class="v">${layers}</span> layers · ` +
+    `<span class="v">${ew}×${eh}</span>px`;
+}
+
+// Build an orthographic camera sized to the export box (XZ footprint), looking straight down
+function buildOrthoCamera(box, expW, expH) {
+  const cx = (box.min.x + box.max.x) / 2;
+  const cz = (box.min.z + box.max.z) / 2;
+  const boxW = Math.max(box.max.x - box.min.x, 1e-6);
+  const boxD = Math.max(box.max.z - box.min.z, 1e-6);
+  const aspect = expW / expH;
+  // Letterbox: fit the footprint entirely, never stretch
+  let halfW, halfH;
+  if (boxW / boxD > aspect) {
+    halfW = (boxW / 2) * 1.01;
+    halfH = halfW / aspect;
+  } else {
+    halfH = (boxD / 2) * 1.01;
+    halfW = halfH * aspect;
+  }
+  const yRange = Math.max(box.max.y - box.min.y, 1);
+  // Camera sits 10 units above the ceiling; near/far span the full model height plus generous margin
+  const camY = box.max.y + 10;
+  const nearPlane = 1;
+  const farPlane  = yRange + 50;
+  const oc = new THREE.OrthographicCamera(-halfW, halfW, halfH, -halfH, nearPlane, farPlane);
+  oc.position.set(cx, camY, cz);
+  oc.lookAt(cx, box.min.y, cz);
+  oc.updateProjectionMatrix();
+  return oc;
+}
+
+function init() {
+  scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x121212);
+
+  camera = new THREE.PerspectiveCamera(50, 1, 0.01, 5000);
+  camera.position.set(3, 2, 4);
+
+  renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true, alpha: true, logarithmicDepthBuffer: true });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.05;
+  renderer.localClippingEnabled = true;
+  renderer.shadowMap.enabled = false;
+  container.appendChild(renderer.domElement);
+
+  controls = new OrbitControls(camera, renderer.domElement);
+  controls.enableDamping = true;
+  controls.dampingFactor = 0.08;
+  controls.target.set(0, 0.5, 0);
+  controls.minPolarAngle = 0;
+  controls.maxPolarAngle = Math.PI / 2 - 0.12;
+
+  addLights();
+
+  grid = new THREE.GridHelper(24, 24, 0x2e2e2e, 0x111111);
+  grid.material.opacity = 0.35; grid.material.transparent = true;
+  scene.add(grid);
+
+  window.addEventListener("resize", onResize);
+  onResize();
+  bindSelectHandlers();
+  bindRenderControls();
+  window.addEventListener("keydown", onKeyDown);
+  animate();
+}
+
+function isTypingTarget(el) { return el?.closest?.("input, textarea, select, [contenteditable]"); }
+
+function onKeyDown(e) {
+  if (isTypingTarget(e.target)) return;
+  if (e.code === "KeyT" && !btnTop.disabled) { e.preventDefault(); if (currentRoot) frameTopDown(currentRoot); }
+  if (e.code === "KeyE" && !btnExport.disabled) { e.preventDefault(); exportLayersZip(); }
+}
+
+function onResize() {
+  const w = container.clientWidth, h = container.clientHeight;
+  camera.aspect = w / h; camera.updateProjectionMatrix();
+  renderer.setSize(w, h);
+  updateMetrics();
+}
+
+function animate() { requestAnimationFrame(animate); controls.update(); renderer.render(scene, camera); }
+
+function removeCurrentModel() {
+  if (!currentRoot) return;
+  clearVolumeClip(); scene.remove(currentRoot);
+  currentRoot.traverse(obj => {
+    obj.geometry?.dispose();
+    const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+    mats.forEach(m => m?.dispose?.());
+  });
+  currentRoot = null; hasModel = false;
+  exportBox.makeEmpty(); syncBoxHelper();
+}
+
+function countTriangles(object) {
+  let n = 0;
+  object.traverse(obj => {
+    if (!obj.isMesh || !obj.geometry) return;
+    const g = obj.geometry, pos = g.attributes.position;
+    if (!pos) return;
+    n += g.index ? g.index.count / 3 : pos.count / 3;
+  });
+  return Math.floor(n);
+}
+
+function frameTopDown(object) {
+  const box = new THREE.Box3().setFromObject(object);
+  const center = box.getCenter(new THREE.Vector3());
+  const sphere = new THREE.Sphere(); box.getBoundingSphere(sphere);
+  const r = Math.max(sphere.radius, 0.001);
+  const vFovRad = (camera.fov * Math.PI) / 180;
+  const dist = (r * 1.3) / Math.tan(vFovRad / 2);
+  controls.target.copy(center);
+  camera.position.set(center.x, center.y + dist, center.z);
+  // Wide near/far ratio is safe with logarithmicDepthBuffer
+  camera.near = 0.1;
+  camera.far  = dist * 4 + r * 10;
+  camera.updateProjectionMatrix(); controls.update();
+}
+
+// Fix materials for large voxel models: polygon offset prevents Z-fighting on coplanar faces
+function fixMaterials(root) {
+  root.traverse(obj => {
+    if (!obj.isMesh) return;
+    const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+    mats.forEach(m => {
+      m.polygonOffset = true;
+      m.polygonOffsetFactor = 1;
+      m.polygonOffsetUnits  = 1;
+      m.needsUpdate = true;
+    });
+  });
+}
+
+function clearVolumeClip() {
+  if (!currentRoot) return;
+  currentRoot.traverse(obj => {
+    if (!obj.isMesh || !obj.material) return;
+    const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+    mats.forEach(m => { m.clipping = false; m.clippingPlanes = null; });
+  });
+}
+
+function applyVolumeClip(xmin, xmax, zmin, zmax, y0, y1) {
+  const planes = [
+    new THREE.Plane(new THREE.Vector3(1,0,0),  -xmin),
+    new THREE.Plane(new THREE.Vector3(-1,0,0),  xmax),
+    new THREE.Plane(new THREE.Vector3(0,0,1),  -zmin),
+    new THREE.Plane(new THREE.Vector3(0,0,-1),  zmax),
+    new THREE.Plane(new THREE.Vector3(0,1,0),  -y0),
+    new THREE.Plane(new THREE.Vector3(0,-1,0),  y1),
+  ];
+  currentRoot.traverse(obj => {
+    if (!obj.isMesh || !obj.material) return;
+    const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+    mats.forEach(m => { m.clipping = true; m.clipIntersection = false; m.clippingPlanes = planes; });
+  });
+}
+
+function screenToPlane(clientX, clientY, planeY) {
+  const r = container.getBoundingClientRect();
+  ndc.x = ((clientX - r.left) / r.width)  * 2 - 1;
+  ndc.y = -((clientY - r.top)  / r.height) * 2 + 1;
+  raycaster.setFromCamera(ndc, camera);
+  _plane.set(new THREE.Vector3(0,1,0), -planeY);
+  return raycaster.ray.intersectPlane(_plane, _hit) ? _hit.clone() : null;
+}
+
+function applyFootprintFromScreen(cx0,cy0,cx1,cy1,yLo,yHi) {
+  const corners = [[Math.min(cx0,cx1),Math.min(cy0,cy1)],[Math.max(cx0,cx1),Math.min(cy0,cy1)],
+                   [Math.max(cx0,cx1),Math.max(cy0,cy1)],[Math.min(cx0,cx1),Math.max(cy0,cy1)]];
+  let xmin=Infinity,xmax=-Infinity,zmin=Infinity,zmax=-Infinity;
+  for (const [cx,cy] of corners) {
+    const p = screenToPlane(cx,cy,groundY); if (!p) continue;
+    xmin=Math.min(xmin,p.x); xmax=Math.max(xmax,p.x); zmin=Math.min(zmin,p.z); zmax=Math.max(zmax,p.z);
+  }
+  if (!Number.isFinite(xmin)) return false;
+  exportBox.min.set(Math.min(xmin,xmax),yLo,Math.min(zmin,zmax));
+  exportBox.max.set(Math.max(xmin,xmax),yHi,Math.max(zmin,zmax));
+  return true;
+}
+
+function setModelLoaded(name, root) {
+  removeCurrentModel(); setSelectMode(false);
+  currentRoot = root; scene.add(root);
+  modelBox = new THREE.Box3().setFromObject(root);
+  groundY = modelBox.min.y;
+  exportBox.copy(modelBox);
+  hasModel = true;
+  fixMaterials(root);
+  setYInputsFromBox(); syncBoxHelper(); updateMetrics();
+  frameTopDown(root);
+  empty.classList.add("hidden");
+  statName.textContent = name;
+  statTris.textContent = countTriangles(root).toLocaleString();
+  statusLeft.textContent = "Ready.";
+  [inputLayerCount,inputYmin,inputYmax].forEach(el => el.disabled=false);
+  [btnDraw,btnFit,btnExport,btnTop].forEach(b => b.disabled=false);
+  enableRenderControls(true);
+  applyLightingValues(); applyCSSFilter();
+}
+
+function loadGLB(buffer, displayName) {
+  new GLTFLoader().parse(buffer, "",
+    gltf => setModelLoaded(displayName, gltf.scene),
+    err  => { console.error(err); statusLeft.textContent = "Couldn't read GLB."; }
+  );
+}
+
+function loadOBJ(text, displayName) {
+  let root;
+  try { root = new OBJLoader().parse(text); }
+  catch(e) { console.error(e); statusLeft.textContent = "Couldn't read OBJ."; return; }
+  root.traverse(child => {
+    if (child.isMesh && !child.material)
+      child.material = new THREE.MeshStandardMaterial({ color: 0xcccccc, metalness: 0.15, roughness: 0.6 });
+  });
+  setModelLoaded(displayName, root);
+}
+
+async function handleFile(file) {
+  if (!file) return;
+  const n = file.name.toLowerCase();
+  if (!n.endsWith(".glb") && !n.endsWith(".obj")) { statusLeft.textContent = "Need .glb or .obj."; return; }
+  statusLeft.textContent = "Loading…";
+  try {
+    if (n.endsWith(".glb")) loadGLB(await file.arrayBuffer(), file.name);
+    else loadOBJ(await file.text(), file.name);
+  } catch(e) { console.error(e); statusLeft.textContent = "Read error."; }
+}
+
+// Separate offscreen renderer used only during export — viewport is never touched
+let offscreenRenderer = null;
+
+function getOffscreenRenderer(expW, expH) {
+  if (!offscreenRenderer) {
+    offscreenRenderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true, alpha: true, logarithmicDepthBuffer: true });
+    offscreenRenderer.outputColorSpace = THREE.SRGBColorSpace;
+    offscreenRenderer.toneMapping = THREE.ACESFilmicToneMapping;
+    offscreenRenderer.localClippingEnabled = true;
+    offscreenRenderer.shadowMap.enabled = false;
+  }
+  offscreenRenderer.toneMappingExposure = parseFloat(slExposure.value);
+  offscreenRenderer.setPixelRatio(1);
+  offscreenRenderer.setSize(expW, expH, true);
+  offscreenRenderer.setClearColor(0x000000, 0);
+  return offscreenRenderer;
+}
+
+async function renderLayerToBlob(oc, expW, expH) {
+  const or = getOffscreenRenderer(expW, expH);
+  const prevBg = scene.background;
+  scene.background = null;
+  or.render(scene, oc);
+  scene.background = prevBg;
+
+  // Apply CSS-equivalent post-processing on a 2D canvas
+  const sat = parseInt(slSat.value), con = parseInt(slContrast.value);
+  const bri = parseInt(slBrightness.value), hue = parseInt(slHue.value);
+  const filterStr = `saturate(${sat}%) contrast(${con}%) brightness(${bri}%) hue-rotate(${hue}deg)`;
+  const dst = document.createElement("canvas");
+  dst.width = expW; dst.height = expH;
+  const ctx = dst.getContext("2d");
+  ctx.filter = filterStr;
+  ctx.drawImage(or.domElement, 0, 0);
+  return new Promise(resolve => dst.toBlob(resolve, "image/png"));
+}
+
+async function exportLayersZip() {
+  if (!currentRoot || !hasModel || exportBox.isEmpty()) return;
+  const numLayers = getLayerCount();
+  const expW = getExportW(), expH = getExportH();
+  const yMin = exportBox.min.y, yMax = exportBox.max.y;
+  const ySpan = Math.max(yMax - yMin, 1e-6);
+
+  // Build the orthographic export camera from the footprint
+  const oc = buildOrthoCamera(exportBox, expW, expH);
+
+  btnExport.disabled = true;
+  progressWrap.classList.add("on");
+  progBar.style.setProperty("--p","0%");
+  progressLabel.textContent = "";
+  statusLeft.textContent = "Exporting…";
+  controls.update();
+  const zip = new JSZip();
+  grid.visible = false;
+  const namePad = String(Math.max(numLayers-1,9)).length;
+
+  try {
+    for (let i = 0; i < numLayers; i++) {
+      const t0 = yMin + (ySpan * i) / numLayers;
+      const t1 = yMin + (ySpan * (i+1)) / numLayers;
+      applyVolumeClip(exportBox.min.x, exportBox.max.x, exportBox.min.z, exportBox.max.z, t0, t1);
+      const blob = await renderLayerToBlob(oc, expW, expH);
+      if (!blob) throw new Error("PNG encode failed");
+      zip.file(`layer_${String(i).padStart(namePad,"0")}.png`, blob);
+      const pct = ((i+1)/numLayers)*100;
+      progBar.style.setProperty("--p",`${pct}%`);
+      progressLabel.textContent = `${i+1}/${numLayers}`;
+      await new Promise(r => setTimeout(r, 0));
+    }
+    clearVolumeClip();
+    grid.visible = true;
+    renderer.render(scene, camera);
+    progressLabel.textContent = "zip";
+    const out = await zip.generateAsync({ type: "blob" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(out);
+    a.download = "depth_layers.zip";
+    a.click(); URL.revokeObjectURL(a.href);
+    statusLeft.textContent = `Done · ${numLayers} layers · ${expW}×${expH}px`;
+  } catch(e) {
+    console.error(e);
+    statusLeft.textContent = "Export failed.";
+    clearVolumeClip(); grid.visible = true;
+    renderer.render(scene, camera);
+  } finally {
+    btnExport.disabled = false;
+    progressWrap.classList.remove("on");
+    progBar.style.setProperty("--p","0%");
+  }
+}
+
+function setSelectMode(on) {
+  selectMode = on;
+  btnDraw.classList.toggle("on", on);
+  controls.enabled = !on;
+  renderer.domElement.style.cursor = on ? "crosshair" : "";
+  if (!on) { isDrawing=false; drawStart=null; drawRect=null; syncBoxHelper(); }
+}
+
+function onSelectMouseDown(e) {
+  if (!selectMode || e.button!==0) return;
+  e.preventDefault(); e.stopPropagation();
+  isDrawing=true; footprintDidChange=false;
+  drawYLo=exportBox.min.y; drawYHi=exportBox.max.y;
+  drawStart={x:e.clientX,y:e.clientY};
+  drawRect={x0:e.clientX,y0:e.clientY,x1:e.clientX,y1:e.clientY};
+  syncBoxHelper();
+}
+function onSelectMouseMove(e) {
+  if (!selectMode || !drawStart) return;
+  drawRect.x1=e.clientX; drawRect.y1=e.clientY;
+  const x0=Math.min(drawRect.x0,drawRect.x1),y0=Math.min(drawRect.y0,drawRect.y1);
+  const x1=Math.max(drawRect.x0,drawRect.x1),y1=Math.max(drawRect.y0,drawRect.y1);
+  if (x1-x0<3||y1-y0<3) return;
+  if (applyFootprintFromScreen(x0,y0,x1,y1,drawYLo,drawYHi)) {
+    footprintDidChange=true; setYInputsFromBox(); syncBoxHelper(); updateMetrics();
+  }
+}
+function onSelectMouseUp(e) {
+  if (!selectMode || !drawStart) return;
+  drawStart=null; drawRect=null; isDrawing=false;
+  syncBoxHelper();
+  if (footprintDidChange) { statusLeft.textContent="Footprint updated."; updateMetrics(); }
+  footprintDidChange=false;
+}
+function bindSelectHandlers() {
+  const el = renderer.domElement;
+  el.addEventListener("mousedown", onSelectMouseDown);
+  window.addEventListener("mousemove", onSelectMouseMove);
+  window.addEventListener("mouseup", onSelectMouseUp);
+}
+
+btnImport.addEventListener("click", () => fileInput.click());
+fileInput.addEventListener("change", e => { const f=e.target.files?.[0]; if(f)handleFile(f); e.target.value=""; });
+btnDraw.addEventListener("click", () => { if(!btnDraw.disabled) setSelectMode(!selectMode); });
+btnFit.addEventListener("click", () => { if(hasModel) fitExportBoxToModel(); });
+inputYmin.addEventListener("input", readYInputsIntoBox);
+inputYmax.addEventListener("input", readYInputsIntoBox);
+inputLayerCount.addEventListener("input", updateMetrics);
+inputExpW.addEventListener("input", updateMetrics);
+inputExpH.addEventListener("input", updateMetrics);
+btnExport.addEventListener("click", () => exportLayersZip());
+btnTop.addEventListener("click", () => { if(currentRoot) frameTopDown(currentRoot); });
+
+function setDragOver(on) { viewRoot.classList.toggle("drag",on); }
+viewRoot.addEventListener("dragenter",  e => { e.preventDefault(); setDragOver(true); });
+viewRoot.addEventListener("dragover",   e => { e.preventDefault(); e.dataTransfer.dropEffect="copy"; });
+viewRoot.addEventListener("dragleave",  e => { if(!viewRoot.contains(e.relatedTarget)) setDragOver(false); });
+viewRoot.addEventListener("drop",       e => { e.preventDefault(); setDragOver(false); const f=e.dataTransfer.files?.[0]; if(f)handleFile(f); });
+
+init();
+</script>
 <script src="assets/site.js"></script>
 </body>
 </html>

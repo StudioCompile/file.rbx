@@ -1,3 +1,4 @@
+(() => {
 // Edit this list to add, rename or remove pages. The menu and home cards update themselves.
 const PAGES = {
   "File.rbx Tools": [["video","Video"],["midi","Midi"],["steganography","Steganography"],["large-image-string","Large Image String"],["10px-image-string","10px Image String"]],
@@ -28,3 +29,7 @@ document.addEventListener("click", async e => {
   e.target.textContent = "Copied";
   setTimeout(() => e.target.textContent = old, 1200);
 });
+
+// Close an open menu when clicking elsewhere
+document.addEventListener("click", e => document.querySelectorAll(".nav details[open]").forEach(d => { if (!d.contains(e.target)) d.open = false; }));
+})();

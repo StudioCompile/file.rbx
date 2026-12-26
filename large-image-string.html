@@ -1,20 +1,184 @@
 <!doctype html>
 <html lang="en">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Large Image String - file.rbx</title>
-  <link rel="stylesheet" href="assets/style.css">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Large Image String - file.rbx</title>
+<link rel="stylesheet" href="assets/style.css">
+<link rel="stylesheet" href="assets/tools.css">
 </head>
-<body>
+<body class="">
 <main>
-  <h1>Large Image String</h1>
-  <p class="lead">File.rbx tool</p>
-  <div class="panel">
-    <!-- TOOL: replace this paragraph with the tool's code -->
-    <p>This tool has not been moved over yet.</p>
-  </div>
+<div class="page-head"><h1>Large Image String</h1><p class="lead">Convert an image into a large color string.</p></div>
+<div class="panel">
+    <div class="controls">
+        <input type="file" id="imageInput" accept="image/*">
+        <div class="size-control">
+            <label for="sizeInput">Width:</label>
+            <input type="number" id="sizeInput" value="600" min="10" max="5000">
+        </div>
+        <div class="row">
+            <button id="copyBtn">Copy to Clipboard</button>
+            <button id="encodeBtn">Encode</button>
+        </div>
+    </div>
+    <div id="resizeMsg" style="display: none;"></div>
+    <textarea id="output" wrap="off"></textarea>
+
+    <canvas id="canvas" style="display:none;"></canvas></div>
 </main>
+<script>
+        // Default width is now 600px
+        let SIZE = 600;
+        let currentImage = null; // Store the current image
+
+        const input = document.getElementById('imageInput');
+        const sizeInput = document.getElementById('sizeInput');
+        const output = document.getElementById('output');
+        const copyBtn = document.getElementById('copyBtn');
+        const encodeBtn = document.getElementById('encodeBtn');
+        const canvas = document.getElementById('canvas');
+        const ctx = canvas.getContext('2d');
+        const resizeMsg = document.getElementById('resizeMsg');
+        const MAX_CHARS = 4900000;
+
+        // Initialize buttons as hidden
+        copyBtn.style.display = 'none';
+        encodeBtn.style.display = 'none';
+
+        // Update size when user changes it
+        sizeInput.addEventListener('input', function() {
+            SIZE = parseInt(this.value) || 600;
+            // If there's already an image loaded, reprocess it with new size
+            if (currentImage) {
+                processImage(currentImage);
+            }
+        });
+
+        input.addEventListener('change', function(event) {
+            const file = event.target.files[0];
+            if (!file) return;
+
+            const reader = new FileReader();
+            reader.onload = function(e) {
+                const img = new Image();
+                img.onload = function() {
+                    currentImage = img; // Store the image object
+                    processImage(img);
+                };
+                img.src = e.target.result;
+            };
+            reader.readAsDataURL(file);
+        });
+
+        // Renders img at a given width ("size") and returns the encoded string
+        // plus the actual drawn dimensions.
+        function renderAtSize(img, size) {
+            const aspect = img.width / img.height;
+            let drawWidth, drawHeight;
+            if (aspect > 1) {
+                drawWidth = size;
+                drawHeight = Math.max(1, Math.round(size / aspect));
+            } else {
+                drawHeight = size;
+                drawWidth = Math.max(1, Math.round(size * aspect));
+            }
+
+            canvas.width = drawWidth;
+            canvas.height = drawHeight;
+            ctx.clearRect(0, 0, drawWidth, drawHeight);
+
+            ctx.imageSmoothingEnabled = true;
+            ctx.imageSmoothingQuality = 'high';
+
+            ctx.drawImage(img, 0, 0, drawWidth, drawHeight);
+
+            const data = ctx.getImageData(0, 0, drawWidth, drawHeight).data;
+
+            // Scan row by row, top to bottom, each row read left to right (no rotation).
+            let lines = [];
+            for (let y = 0; y < drawHeight; y++) {
+                let row = [];
+                for (let x = 0; x < drawWidth; x++) {
+                    const idx = (y * drawWidth + x) * 4;
+                    const a = data[idx + 3];
+                    if (a === 0) {
+                        row.push('W');
+                    } else {
+                        row.push(rgbToHex(data[idx], data[idx+1], data[idx+2]));
+                    }
+                }
+                lines.push(row.join('.'));
+            }
+
+            // Every row separated by "-"
+            let result = lines.join('-');
+
+            return { result: result, drawWidth: drawWidth, drawHeight: drawHeight };
+        }
+
+        function processImage(img) {
+            const requestedSize = SIZE;
+            let size = SIZE;
+            let rendered = renderAtSize(img, size);
+
+            // If the output is too long, shrink the width and re-render until it fits.
+            if (rendered.result.length > MAX_CHARS) {
+                while (rendered.result.length > MAX_CHARS && size > 10) {
+                    // Character count scales roughly with area, so scale the
+                    // width down by the square root of how far over we are.
+                    const scale = Math.sqrt(MAX_CHARS / rendered.result.length);
+                    const nextSize = Math.max(10, Math.min(size - 1, Math.floor(size * scale)));
+                    if (nextSize >= size) {
+                        size = size - 1;
+                    } else {
+                        size = nextSize;
+                    }
+                    rendered = renderAtSize(img, size);
+                }
+
+                sizeInput.value = size;
+                SIZE = size;
+                resizeMsg.textContent = 'Output exceeded ' + MAX_CHARS.toLocaleString() +
+                    ' characters, so the width was auto-resized from ' + requestedSize +
+                    ' to ' + size + ' to fit.';
+                resizeMsg.style.display = 'block';
+            } else {
+                resizeMsg.style.display = 'none';
+                resizeMsg.textContent = '';
+            }
+
+            output.value = rendered.result;
+            copyBtn.style.display = 'inline-block';
+            encodeBtn.style.display = 'inline-block';
+        }
+
+        copyBtn.addEventListener('click', function() {
+            output.select();
+            document.execCommand('copy');
+            alert('Copied to clipboard!');
+        });
+
+        encodeBtn.addEventListener('click', function() {
+            output.value = output.value
+                .replace(/W/g, '\\')
+                .replace(/a/g, ' ')
+                .replace(/b/g, '{')
+                .replace(/c/g, '\v')
+                .replace(/d/g, '\t')
+                .replace(/e/g, '\f')
+                .replace(/f/g, ',');
+        });
+
+        function rgbToHex(r, g, b) {
+            return toHex(r) + toHex(g) + toHex(b);
+        }
+
+        function toHex(c) {
+            const hex = c.toString(16);
+            return hex.length === 1 ? '0' + hex : hex;
+        }
+    </script>
 <script src="assets/site.js"></script>
 </body>
 </html>

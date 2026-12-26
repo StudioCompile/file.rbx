@@ -1,20 +1,226 @@
 <!doctype html>
 <html lang="en">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>10px Image String - file.rbx</title>
-  <link rel="stylesheet" href="assets/style.css">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>10px Image String - file.rbx</title>
+<link rel="stylesheet" href="assets/style.css">
+<link rel="stylesheet" href="assets/tools.css">
 </head>
-<body>
+<body class="">
 <main>
-  <h1>10px Image String</h1>
-  <p class="lead">File.rbx tool</p>
-  <div class="panel">
-    <!-- TOOL: replace this paragraph with the tool's code -->
-    <p>This tool has not been moved over yet.</p>
-  </div>
+<div class="page-head"><h1>10px Image String</h1><p class="lead">Shrink an image to 12×12 and get its string.</p></div>
+<div class="panel"><label for="imageInput">Select an image</label>
+    <input type="file" id="imageInput" accept="image/*"></div>
+
+    <div class="split">
+        <div class="panel">
+            <h3>No Anti-Aliasing</h3>
+            <div class="preview">
+                <canvas id="previewNearest" width="12" height="12"></canvas>
+                <div class="label">Sharp pixels - no smoothing</div>
+            </div>
+            <div class="output-box" id="outputNearest">Select an image...</div>
+            <button class="copy-btn" id="copyNearest" style="display:none;">Copy Output</button>
+        </div>
+
+        <div class="panel">
+            <h3>Anti-Aliasing</h3>
+            <div class="preview">
+                <canvas id="previewSmooth" width="12" height="12"></canvas>
+                <div class="label">Blurred/interpolated - soft edges</div>
+            </div>
+            <div class="output-box" id="outputSmooth">Select an image...</div>
+            <button class="copy-btn" id="copySmooth" style="display:none;">Copy Output</button>
+        </div>
+    </div>
+
+    <div class="button-row">
+        <button class="copy-btn" id="copyBoth" style="display:none;">Copy Both</button>
+    </div>
 </main>
+<script>
+        let currentNearest = '';
+        let currentSmooth = '';
+
+        // No anti-aliasing: nearest neighbor sampling
+        function downscaleNearest(img, finalWidth, finalHeight) {
+            const tempCanvas = document.createElement('canvas');
+            const tempCtx = tempCanvas.getContext('2d');
+            tempCanvas.width = img.width;
+            tempCanvas.height = img.height;
+            tempCtx.drawImage(img, 0, 0);
+
+            const imageData = tempCtx.getImageData(0, 0, img.width, img.height);
+            const data = imageData.data;
+
+            const finalCanvas = document.createElement('canvas');
+            finalCanvas.width = finalWidth;
+            finalCanvas.height = finalHeight;
+            const finalCtx = finalCanvas.getContext('2d');
+            const finalImageData = finalCtx.createImageData(finalWidth, finalHeight);
+            const finalData = finalImageData.data;
+
+            const xRatio = img.width / finalWidth;
+            const yRatio = img.height / finalHeight;
+
+            for (let y = 0; y < finalHeight; y++) {
+                for (let x = 0; x < finalWidth; x++) {
+                    const srcX = Math.floor(x * xRatio);
+                    const srcY = Math.floor(y * yRatio);
+                    const srcIndex = (srcY * img.width + srcX) * 4;
+                    const dstIndex = (y * finalWidth + x) * 4;
+
+                    finalData[dstIndex] = data[srcIndex];
+                    finalData[dstIndex + 1] = data[srcIndex + 1];
+                    finalData[dstIndex + 2] = data[srcIndex + 2];
+                    finalData[dstIndex + 3] = data[srcIndex + 3];
+                }
+            }
+
+            finalCtx.putImageData(finalImageData, 0, 0);
+            return finalCanvas;
+        }
+
+        // Anti-aliased: use canvas built-in anti-aliasing with step-down
+        function downscaleSmooth(img, finalWidth, finalHeight) {
+            let canvas = document.createElement('canvas');
+            let ctx = canvas.getContext('2d');
+            
+            let width = img.width;
+            let height = img.height;
+            canvas.width = width;
+            canvas.height = height;
+            ctx.drawImage(img, 0, 0);
+
+            // Step down gradually for better anti-aliasing
+            while (width > finalWidth * 2 || height > finalHeight * 2) {
+                const newWidth = Math.max(finalWidth, Math.floor(width / 2));
+                const newHeight = Math.max(finalHeight, Math.floor(height / 2));
+                
+                const tempCanvas = document.createElement('canvas');
+                const tempCtx = tempCanvas.getContext('2d');
+                tempCanvas.width = newWidth;
+                tempCanvas.height = newHeight;
+                
+                tempCtx.imageSmoothingEnabled = true;
+                tempCtx.imageSmoothingQuality = 'high';
+                tempCtx.drawImage(canvas, 0, 0, width, height, 0, 0, newWidth, newHeight);
+                
+                canvas = tempCanvas;
+                ctx = tempCtx;
+                width = newWidth;
+                height = newHeight;
+            }
+
+            // Final resize to exact size
+            const finalCanvas = document.createElement('canvas');
+            const finalCtx = finalCanvas.getContext('2d');
+            finalCanvas.width = finalWidth;
+            finalCanvas.height = finalHeight;
+            finalCtx.imageSmoothingEnabled = true;
+            finalCtx.imageSmoothingQuality = 'high';
+            finalCtx.drawImage(canvas, 0, 0, finalWidth, finalHeight);
+
+            return finalCanvas;
+        }
+
+        function canvasToHexString(canvas) {
+            const ctx = canvas.getContext('2d');
+            const imageData = ctx.getImageData(0, 0, 12, 12).data;
+            const hexArray = [];
+
+            for (let i = 0; i < imageData.length; i += 4) {
+                const r = imageData[i].toString(16).padStart(2, '0');
+                const g = imageData[i + 1].toString(16).padStart(2, '0');
+                const b = imageData[i + 2].toString(16).padStart(2, '0');
+                hexArray.push(`${r}${g}${b}`);
+            }
+
+            let hexString = hexArray.join('');
+            hexString = hexString
+                .replace(/a/g, ',')
+                .replace(/b/g, '{')
+                .replace(/c/g, '.')
+                .replace(/d/g, ' ')
+                .replace(/e/g, '	')
+                .replace(/f/g, '-');
+
+            return hexString;
+        }
+
+        function processImage(img) {
+            // Generate both versions
+            const nearest = downscaleNearest(img, 12, 12);
+            const smooth = downscaleSmooth(img, 12, 12);
+
+            // Update preview canvases - both are now blurred/upscaled
+            const previewNearest = document.getElementById('previewNearest');
+            const previewSmooth = document.getElementById('previewSmooth');
+            const ctxNearest = previewNearest.getContext('2d');
+            const ctxSmooth = previewSmooth.getContext('2d');
+
+            // Draw both with smoothing enabled for a blurred look
+            ctxNearest.imageSmoothingEnabled = true;
+            ctxNearest.imageSmoothingQuality = 'high';
+            ctxNearest.clearRect(0, 0, 12, 12);
+            ctxNearest.drawImage(nearest, 0, 0, 12, 12);
+
+            ctxSmooth.imageSmoothingEnabled = true;
+            ctxSmooth.imageSmoothingQuality = 'high';
+            ctxSmooth.clearRect(0, 0, 12, 12);
+            ctxSmooth.drawImage(smooth, 0, 0, 12, 12);
+
+            // Show outputs
+            const outputNearest = canvasToHexString(nearest);
+            const outputSmooth = canvasToHexString(smooth);
+            
+            document.getElementById('outputNearest').textContent = outputNearest;
+            document.getElementById('outputSmooth').textContent = outputSmooth;
+
+            // Store for copy buttons
+            currentNearest = outputNearest;
+            currentSmooth = outputSmooth;
+            
+            document.getElementById('copyNearest').style.display = 'inline-block';
+            document.getElementById('copySmooth').style.display = 'inline-block';
+            document.getElementById('copyBoth').style.display = 'inline-block';
+        }
+
+        document.getElementById('imageInput').addEventListener('change', function (e) {
+            const file = e.target.files[0];
+            if (!file) return;
+
+            const reader = new FileReader();
+            reader.onload = function (event) {
+                const img = new Image();
+                img.onload = function () {
+                    processImage(img);
+                };
+                img.src = event.target.result;
+            };
+            reader.readAsDataURL(file);
+        });
+
+        document.getElementById('copyNearest').addEventListener('click', function () {
+            navigator.clipboard.writeText(currentNearest).then(() => {
+                alert('Output copied to clipboard!');
+            });
+        });
+
+        document.getElementById('copySmooth').addEventListener('click', function () {
+            navigator.clipboard.writeText(currentSmooth).then(() => {
+                alert('Output copied to clipboard!');
+            });
+        });
+
+        document.getElementById('copyBoth').addEventListener('click', function () {
+            const text = `No Anti-Aliasing:\n${currentNearest}\n\nAnti-Aliasing:\n${currentSmooth}`;
+            navigator.clipboard.writeText(text).then(() => {
+                alert('Both outputs copied to clipboard!');
+            });
+        });
+    </script>
 <script src="assets/site.js"></script>
 </body>
 </html>

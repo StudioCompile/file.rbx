@@ -1,20 +1,34 @@
 <!doctype html>
 <html lang="en">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Decimal Encoder - file.rbx</title>
-  <link rel="stylesheet" href="assets/style.css">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Decimal Encoder - file.rbx</title>
+<link rel="stylesheet" href="assets/style.css">
+<link rel="stylesheet" href="assets/tools.css">
 </head>
-<body>
+<body class="">
 <main>
-  <h1>Decimal Encoder</h1>
-  <p class="lead">File.rbx tool</p>
-  <div class="panel">
-    <!-- TOOL: replace this paragraph with the tool's code -->
-    <p>This tool has not been moved over yet.</p>
-  </div>
+<div class="page-head"><h1>Decimal Encoder</h1><p class="lead">Turn text into \000 decimal ASCII codes.</p></div>
+<div class="panel">
+<div class="field"><label for="inputText">Text</label><textarea id="inputText" placeholder="Enter any text..."></textarea></div>
+<div class="row"><button onclick="convertToDecimalASCII()">Convert</button><button class="secondary" data-copy="output">Copy</button></div>
+<pre id="output" class="output"></pre>
+</div>
 </main>
+<script>
+function convertToDecimalASCII() {
+    const input = document.getElementById('inputText').value;
+    let output = '';
+
+    for (let char of input) {
+        const code = char.charCodeAt(0); // get decimal ASCII code
+        output += '\\' + code.toString().padStart(3, '0'); // \000 format
+    }
+
+    document.getElementById('output').textContent = output;
+}
+</script>
 <script src="assets/site.js"></script>
 </body>
 </html>

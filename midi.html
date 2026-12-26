@@ -1,20 +1,92 @@
 <!doctype html>
 <html lang="en">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Midi - file.rbx</title>
-  <link rel="stylesheet" href="assets/style.css">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Midi - file.rbx</title>
+<link rel="stylesheet" href="assets/style.css">
+<link rel="stylesheet" href="assets/tools.css">
 </head>
-<body>
+<body class="">
 <main>
-  <h1>Midi</h1>
-  <p class="lead">File.rbx tool</p>
-  <div class="panel">
-    <!-- TOOL: replace this paragraph with the tool's code -->
-    <p>This tool has not been moved over yet.</p>
-  </div>
+<div class="page-head"><h1>Midi</h1><p class="lead">Convert a MIDI file into a note string.</p></div>
+<div class="panel"><div class="field"><label for="midiFile">Upload MIDI file</label>
+    <input type="file" id="midiFile" accept=".mid,.midi" /></div>
+    <pre id="output" class="output"></pre>
+    <button id="copyBtn">Copy</button></div>
 </main>
+<script src="https://cdn.jsdelivr.net/npm/@tonejs/midi"></script>
+<script>
+        // Accurate pitch-to-speed conversion
+        function pitchToSpeed(noteNumber) {
+            return Math.pow(2, (noteNumber - 69) / 12);
+        }
+
+        const outputEl = document.getElementById('output');
+        const copyBtn = document.getElementById('copyBtn');
+
+        document.getElementById('midiFile').addEventListener('change', async (event) => {
+            const file = event.target.files[0];
+            if (!file) return;
+
+            const arrayBuffer = await file.arrayBuffer();
+            const midi = new Midi(arrayBuffer);
+
+            // Flatten all notes from all tracks
+            let allNotes = [];
+            midi.tracks.forEach(track => {
+                track.notes.forEach(note => {
+                    allNotes.push({
+                        time: note.time,
+                        midi: note.midi,
+                        velocity: note.velocity
+                    });
+                });
+            });
+
+            // Sort by absolute start time
+            allNotes.sort((a, b) => a.time - b.time);
+
+            let notesArray = [];
+            let lastTime = 0;
+
+            allNotes.forEach(note => {
+                const deltaTime = note.time - lastTime;
+                lastTime = note.time;
+                const start = deltaTime.toFixed(3);
+                const speed = pitchToSpeed(note.midi).toFixed(6);
+                const volume = note.velocity.toFixed(3);
+                notesArray.push(`${start},${speed},${volume}`);
+            });
+
+            const outputString = notesArray.join(' ');
+
+            if (outputString.length > 200000) {
+                alert("Warning: Output is over 200,000 characters! It may be too large to handle efficiently.");
+            }
+
+            outputEl.textContent = outputString;
+            copyBtn.style.display = 'inline-block';
+        });
+
+        // Copy to clipboard using execCommand
+        copyBtn.addEventListener('click', () => {
+            const range = document.createRange();
+            range.selectNodeContents(outputEl);
+            const selection = window.getSelection();
+            selection.removeAllRanges();
+            selection.addRange(range);
+
+            try {
+                document.execCommand('copy');
+                alert('Copied to clipboard!');
+            } catch (err) {
+                console.error('Failed to copy: ', err);
+            }
+
+            selection.removeAllRanges();
+        });
+    </script>
 <script src="assets/site.js"></script>
 </body>
 </html>

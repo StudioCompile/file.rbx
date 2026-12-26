@@ -1,20 +1,906 @@
 <!doctype html>
 <html lang="en">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>MP3 &gt; String - file.rbx</title>
-  <link rel="stylesheet" href="assets/style.css">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MP3 &gt; String - file.rbx</title>
+<link rel="stylesheet" href="assets/style.css">
+<link rel="stylesheet" href="assets/tools.css">
 </head>
-<body>
+<body class="">
 <main>
-  <h1>MP3 &gt; String</h1>
-  <p class="lead">File.rbx tool</p>
-  <div class="panel">
-    <!-- TOOL: replace this paragraph with the tool's code -->
-    <p>This tool has not been moved over yet.</p>
+<div class="page-head"><h1>MP3 &gt; String</h1><p class="lead">Convert audio into a Catweb sound string.</p></div>
+
+
+<section class="panel" aria-label="Convert a local audio file">
+  <label for="file"><span>MP3, WAV, or other audio</span><input id="file" type="file" accept="audio/*,.mp3,.wav,.ogg,.m4a,.flac"></label>
+  <div class="row actions">
+    <label for="profile">Quality</label>
+    <select id="profile"><option value="balanced">Balanced</option><option value="detail">More detail</option><option value="compact">Smaller string</option></select>
+    <button id="convert" type="button">Convert</button>
   </div>
+  <p class="hint">Files stay on this device. Up to 7 minutes per conversion.</p>
+  <div id="previews" hidden>
+    <h2>Original</h2><audio id="original" controls controlslist="nodownload" preload="metadata"></audio>
+    <h2>Reconstruction preview</h2><audio id="preview" controls controlslist="nodownload" preload="metadata"></audio>
+    <p class="hint">The preview uses the same voice and pitch commands. Catweb timing and Roblox audio assets can change the result.</p>
+  </div>
+</section>
+<section class="panel" aria-label="Catweb output">
+  <p id="status" role="status">Choose an audio file to convert.</p>
+  <div class="row actions">
+    <label><input type="checkbox" id="numeric"> Numeric only</label>
+    <button type="button" id="copyAll" disabled>Copy all parts</button>
+  </div>
+  <p id="size" class="hint" hidden></p>
+  <div id="setup" hidden>
+    <div class="row actions">
+      <label for="songNumber">Song number</label>
+      <input id="songNumber" type="number" min="1" max="999" step="1" value="1">
+      <button type="button" id="copyJSON">Copy playback JSON</button>
+    </div>
+    <p id="instructions" class="hint"></p>
+  </div>
+  <div id="parts" hidden></div>
+  <label id="fallbackLabel" hidden><span>Clipboard text</span><textarea id="fallback" rows="2" wrap="off" readonly spellcheck="false"></textarea></label>
+</section>
+<section class="panel">
+ <details>
+  <summary>Upgrade a C11 or C12 song</summary>
+  <label for="legacy"><span>Existing C11 or C12 song</span><textarea rows="2" id="legacy" spellcheck="false"></textarea></label>
+  <div class="row actions"><button type="button" id="upgrade">Upgrade song</button></div>
+ </details>
+</section>
+
 </main>
+<script>
+/* Runs unchanged in the offline page and in Node. */
+const CatAudio = (() => {
+  const alphabet = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_#$%&()*+,/;=?@[]^!';
+  const rate = 16000;
+  const maxSeconds = 420;
+  const formats = { balanced: 25, compact: 18, detail: 30 };
+  const tau = 2 * Math.PI;
+  const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
+  const gain = q => q === 0 ? 0 : 10 ** ((q - 24) * 2 / 20);
+  const level = x => x < gain(1)*.84 ? 0 : clamp(Math.round(24 + 20*Math.log10(x)/2),1,24);
+  const frequency = p => 27.5 * 2 ** (p / 96);
+  const pitch = hz => Math.round(96 * Math.log2(hz / 27.5));
+  const slots = [
+    ...Array.from({length:2}, () => ({id:'79014348711330',base:55,low:28,high:189,kind:'sine'})),
+    ...Array.from({length:8}, () => ({id:'112588586464088',base:440,low:189,high:1980,kind:'sine'})),
+    ...Array.from({length:2}, () => ({id:'75551554961242',base:3520,low:1980,high:7100,kind:'sine'})),
+    {id:'99591084463110',base:220,low:105,high:485,kind:'noise',rms:.164536},
+    {id:'107662449292780',base:1400,low:485,high:1380,kind:'noise',rms:.158651},
+    {id:'107662449292780',base:1400,low:1380,high:3420,kind:'noise',rms:.158651},
+    {id:'94542312793215',base:6500,low:3420,high:7570,kind:'noise',rms:.159358}
+  ];
+  // Keep four optional partials at the end. A shorter frame can omit the tail.
+  slots.push(slots[2],slots[2],slots[10],slots[10]);
+  const noiseStart = 12, noiseEnd = 16;
+  // C12 uses one stream. The first nine commands in every other row
+  // are self-contained, so a slow player can omit all enhancement data.
+  const order = [0,1,2,3,4,5,13,14,15,6,7,8,9,10,11,12,16,17,18,19];
+  const coreSize = 9;
+  for (const slot of slots) slot.origin = pitch(slot.low);
+  const silence = slot => ({p:slot.origin, q:0});
+  const renewalAt = 5.9;
+  function fft(real, imag, inverse = false) {
+    const n = real.length;
+    for (let i = 1, j = 0; i < n; i++) {
+      let bit = n >> 1;
+      for (; j & bit; bit >>= 1) j ^= bit;
+      j ^= bit;
+      if (i < j) {
+        [real[i], real[j]] = [real[j], real[i]];
+        [imag[i], imag[j]] = [imag[j], imag[i]];
+      }
+    }
+    for (let size = 2; size <= n; size *= 2) {
+      const angle = (inverse ? tau : -tau) / size;
+      const dc = Math.cos(angle), ds = Math.sin(angle);
+      for (let start = 0; start < n; start += size) {
+        let c = 1, s = 0;
+        for (let i = start; i < start + size / 2; i++) {
+          const j = i + size / 2;
+          const re = real[j] * c - imag[j] * s;
+          const im = real[j] * s + imag[j] * c;
+          real[j] = real[i] - re; imag[j] = imag[i] - im;
+          real[i] += re; imag[i] += im;
+          [c, s] = [c * dc - s * ds, s * dc + c * ds];
+        }
+      }
+    }
+    if (inverse) for (let i = 0; i < n; i++) {
+      real[i] /= n;
+      imag[i] /= n;
+    }
+  }
+
+  function analyzer(size) {
+    const n = size * 2;
+    const w = Float64Array.from({length:size}, (_, i) => .5 - .5 * Math.cos(tau * i / size));
+    const sum = w.reduce((a,b) => a + b, 0);
+    const powerNorm = n * w.reduce((a,b) => a + b * b, 0);
+    const re = new Float64Array(n), im = new Float64Array(n);
+    const mag = new Float64Array(n / 2), bin = rate / n;
+    const analyze = (samples, center, low, high) => {
+      re.fill(0);
+      im.fill(0);
+      const offset = center - size / 2;
+      for (let i = 0; i < size; i++) re[i] = (samples[offset + i] || 0) * w[i];
+      fft(re, im);
+      for (let k = 0; k < mag.length; k++) mag[k] = Math.hypot(re[k], im[k]);
+
+      const result = [];
+      for (let k = Math.max(1, Math.floor(low / bin)); k < Math.min(mag.length - 1, high / bin + 1); k++) {
+        if (mag[k] <= mag[k - 1] || mag[k] < mag[k + 1] || mag[k] < sum * .00055) continue;
+        const a = Math.log(mag[k - 1] + 1e-12), b = Math.log(mag[k]), c = Math.log(mag[k + 1] + 1e-12);
+        const offset = clamp(.5 * (a - c) / (a - 2 * b + c), -.5, .5);
+        const hz = (k + offset) * bin;
+        if (hz >= low && hz < high) result.push({hz, amp:2 * Math.exp(b - .25 * (a - c) * offset) / sum, width:2.25 * rate / size});
+      }
+      return result;
+    };
+    analyze.spectrum = {mag,bin,powerNorm};
+    return analyze;
+  }
+
+  // Compare a spectral peak with the closest plausible continuation on
+  // each side. Unstable peaks, especially in cymbals and fricatives, belong
+  // mostly in the residual. A sliding search avoids all-pairs peak matching.
+  function shape(peaks,left,right) {
+    let a=0,b=0;
+    for (const p of peaks) {
+      const width=6+.021*p.hz;
+      const match=(list,k)=>{
+        let score=0;
+        for (;k<list.length && list[k].hz<p.hz+3*width;k++) {
+          const v=list[k], d=(v.hz-p.hz)/width;
+          const strength=Math.min(1,v.amp/p.amp);
+          score=Math.max(score, strength/(1+d*d));
+        }
+        return score;
+      };
+      while (a<left.length && left[a].hz<p.hz-3*width) a++;
+      while (b<right.length && right[b].hz<p.hz-3*width) b++;
+      const l=match(left,a), r=match(right,b);
+      const stable=Math.min(1,.75*Math.max(l,r)+.45*Math.min(l,r));
+      const blend=clamp(Math.log2(p.hz/180)/4,0,1);
+      p.tone=1-(.005+.57*blend**3.1)*(1-stable);
+      p.rank=p.amp*p.tone*Math.min(1.38,(p.hz/190)**.12);
+    }
+  }
+  // Retain a close continuation before reassigning a sound to another note.
+  function assign(peaks,previous,indices) {
+    const {low,high}=slots[indices[0]];
+    const candidates=peaks.filter(p=>p.hz>=low && p.hz<high);
+    const pairs=[];
+    for (const p of candidates) {
+      for (const j of indices) {
+        const old=previous[j];
+        if (!old) continue;
+        const cents=Math.abs(1200*Math.log2(p.hz/old.hz));
+        if (cents>135) continue;
+        pairs.push({p,j,cost:cents+Math.abs(Math.log2(p.amp/old.amp))*10});
+        if (cents<64 && !p.retained) {
+          p.rank*=1.22;
+          p.retained=true;
+        }
+      }
+    }
+    candidates.sort((a,b)=>b.rank-a.rank);
+    const chosen=new Set(candidates.slice(0,indices.length));
+    const row=new Map();
+    for (const {p,j} of pairs.sort((a,b)=>a.cost-b.cost)) {
+      if (row.has(j) || !chosen.delete(p)) continue;
+      row.set(j,p);
+    }
+    for (const p of chosen) row.set(indices.find(j=>!row.has(j)),p);
+    // Keep four strong midrange components in the reduced mix. Only
+    // exchange voices if the level difference warrants breaking a track.
+    if(indices[0]===2) {
+      for(const j of indices.slice(4)) {
+        if(!row.has(j)) continue;
+        const k=indices.slice(0,4).reduce((a,b)=>(row.get(a)?.rank||0)<(row.get(b)?.rank||0)?a:b);
+        if((row.get(k)?.rank||0)*1.45<row.get(j).rank) {
+          const old=row.get(k);
+          row.set(k,row.get(j));
+          row.set(j,old);
+        }
+      }
+    }
+    return indices.map(j=>row.get(j)||null);
+  }
+
+  // A sinusoid leaks into adjacent FFT bins according to the Hann main lobe.
+  // Subtract its estimated power rather than discarding a whole frequency region.
+  function noiseBands(spectrum, tones) {
+    const {mag,bin,powerNorm} = spectrum;
+    const energy = Float64Array.from(mag,x => 2*x*x / powerNorm);
+    for (const p of tones) {
+      if (!p) continue;
+      const center = p.hz/bin;
+      for (let k = Math.max(1,Math.floor(center)-4); k <= Math.min(mag.length-1,center+4); k++) {
+        const x = Math.abs(k-center) / 2;
+        const lobe = x < 1e-5 ? 1 : Math.abs(x-1) < 1e-5 ? .5 :
+          Math.sin(Math.PI*x) / (Math.PI*x*(1-x*x));
+        energy[k] = Math.max(0,energy[k] - .5 * p.amp ** 2 * lobe ** 2 / 3);
+      }
+    }
+    return slots.slice(noiseStart,noiseEnd).map((slot,j) => {
+      let sum = 0, weighted = 0, square=0, bins=0;
+      for (let k=Math.ceil(slot.low/bin); k<slot.high/bin; k++) {
+        sum += energy[k]; square+=energy[k]**2; bins++;
+        weighted += energy[k] * Math.log(k*bin);
+      }
+      const hz = sum ? Math.exp(weighted/sum) : slot.low;
+      const center = clamp(hz, slot.low*1.08,slot.high*.92);
+      // Effective fraction of occupied bins (inverse participation ratio).
+      // Let broadband percussion and breath retain more unvoiced energy.
+      const spread=sum*sum/(bins*square+1e-24);
+      const diffuse=clamp((spread-.06)*2,0,1);
+      return {hz:center,amp:Math.sqrt(sum)*([.34,.62,.82,1.02][j]+diffuse*[.09,.16,.15,.13][j])};
+    });
+  }
+
+  function prepare(samples) {
+    // Remove subsonic/DC drift without independently normalizing quiet parts.
+    const coefficient = Math.exp(-tau * 23 / rate);
+    const out = new Float32Array(samples.length);
+    let previous = 0, filtered = 0, power = 0;
+    for (let i = 0; i < samples.length; i++) {
+      filtered = coefficient * (filtered + samples[i] - previous);
+      previous = samples[i];
+      out[i] = filtered;
+      power += filtered * filtered;
+    }
+    const makeup = clamp(.115 / Math.sqrt(power / Math.max(1,out.length)), .4, 4);
+    for (let i = 0; i < out.length; i++) out[i] *= makeup;
+    return out;
+  }
+
+  async function analyze(samples, fps = formats.balanced, progress = () => {}) {
+    if (!Object.values(formats).includes(fps)) throw Error('Unsupported frame rate.');
+    if (!samples.length || samples.length > maxSeconds * rate) throw Error('Select audio up to 7 minutes.');
+    const source = prepare(samples);
+    const bass = analyzer(2048), mid = analyzer(1024), treble = analyzer(512);
+    let previous = slots.map(() => null);
+    const frames = [];
+    const count = Math.ceil(source.length*fps/rate);
+    const compact = fps === formats.compact;
+    const detailed = fps === formats.detail;
+    const midCount = detailed ? 10 : compact ? 5 : 8;
+    const highCount = detailed ? 4 : compact ? 1 : 2;
+    const state=slots.map(silence);
+    const peaksAt=i=>{
+      if(i<0 || i>=count) return [];
+      const start=Math.floor(i*rate/fps), end=Math.min(source.length,Math.floor((i+1)*rate/fps));
+      const center=Math.min(source.length-1,Math.floor((start+end)*.5)+60);
+      const peaks=[...bass(source,center,28,189),...mid(source,center,189,1980),...treble(source,center,1980,7100)];
+      peaks.spectrum={...mid.spectrum,mag:mid.spectrum.mag.slice()};
+      return peaks;
+    };
+    const mids=[2,3,4,5,6,7,8,9,16,17].slice(0,midCount);
+    const highs=[10,11,18,19].slice(0,highCount);
+    let past=[],peaks=peaksAt(0);
+    const rows=[];
+    for (let i=0; i<count; i++) {
+      const start=Math.floor(i*rate/fps), stop=Math.min(source.length,Math.floor((i+1)*rate/fps));
+      const next=peaksAt(i+1);
+      shape(peaks,past,next);
+      // Reinforce related partials. Test for a shared fundamental with
+      // multiple observed overtones, so a lone spectral peak cannot lock
+      // the rest of the mix to a spurious pitch.
+      const strong=peaks.filter(p=>p.hz<1200).sort((a,b)=>b.amp-a.amp).slice(0,8);
+      for (const base of strong) {
+        if(base.hz<82 || base.hz>680) continue;
+        const family=[];
+        let weighted=base.hz*base.amp, weight=base.amp;
+        for(const p of peaks) {
+          const n=Math.round(p.hz/base.hz);
+          if(n<2 || n>10 || p.amp<base.amp*.16) continue;
+          if(Math.abs(p.hz-n*base.hz)>Math.min(base.hz*.17,4+.008*p.hz)) continue;
+          family.push(p);
+          weighted+=p.amp*p.hz/n;
+          weight+=p.amp;
+        }
+        if(family.length<2) continue;
+        const fundamental=weighted/weight;
+        for(const p of [base,...family]) {
+          if(p.related) continue;
+          p.related=true;
+          p.rank*=1.14;
+          p.tone+=.55*(1-p.tone);
+          const fitted=Math.round(p.hz/base.hz)*fundamental;
+          p.fit=.55*p.hz+.45*fitted;
+        }
+      }
+      const row=slots.map(()=>null);
+      for (const group of [[0,1],mids,highs]) {
+        const chosen=assign(peaks,previous,group);
+        group.forEach((j,k)=>{
+          const p=chosen[k];
+          if (p) row[j]={hz:p.fit || p.hz,amp:p.amp*p.tone};
+        });
+      }
+      row.splice(noiseStart,4,...noiseBands(peaks.spectrum,row));
+      past=peaks;
+      peaks=next;
+      previous=row;
+      // Match each hop's power. This preserves drum attacks and prevents quiet
+      // vowels and instrumental gaps being brought up to the same loudness.
+      let sourcePower = 0, synthPower = 0;
+      for (let k=start;k<stop;k++) sourcePower += (source[Math.min(source.length-1,k+60)])**2;
+      sourcePower /= stop-start;
+      for (const [j,p] of row.entries()) if (p) synthPower += p.amp**2 * (slots[j].kind === 'sine' ? .5 : 1);
+      const correction = Math.min(1.7,Math.sqrt(Math.min(.19**2,sourcePower)/(synthPower+1e-15)));
+      for (const point of row) if (point) point.amp*=correction;
+      rows.push(row);
+      if (i%48===0) await progress(.88*i/count);
+    }
+    for(let i=0;i<count;i++){
+      // Bilateral smoothing in log pitch. Do not smear new attacks over
+      // rests or bend two unrelated notes through an intermediate pitch.
+      for (let j=0;j<slots.length;j++) {
+        const before=state[j], slot=slots[j], point=rows[i][j];
+        let amplitude=0,hz=0;
+        if (point) {
+          const noisy=slot.kind==='noise';
+          let weight=1,energy=point.amp**2,shift=0;
+          for (const neighbor of [rows[i-1]?.[j],rows[i+1]?.[j]]) {
+            if(!neighbor) continue;
+            const d=Math.log2(neighbor.hz/point.hz);
+            const w=(noisy ? .20 : .15)*Math.exp(-((d/(noisy ? .38 : .048))**2))*
+              Math.min(point.amp/neighbor.amp,neighbor.amp/point.amp);
+            if (!(w>0)) continue;
+            weight+=w;
+            energy+=w*neighbor.amp**2;
+            shift+=w*d;
+          }
+          hz=point.hz*2**(shift/weight);
+          amplitude=Math.sqrt(energy/weight)/(slot.rms || .7);
+        }
+        const target = level(amplitude < (before.q ? .0038 : .0062) ? 0 : amplitude);
+        const p = point ? clamp(pitch(hz),slot.origin,pitch(slot.high)) : before.p;
+        const step = slot.kind === 'noise' ? (detailed ? 9 : 16) : (compact ? 3 : (point && amplitude>.058 ? 1 : 2));
+        const changeGain = !target || !before.q || Math.abs(20*Math.log10(amplitude/gain(before.q))) > (compact ? 2.1 : (amplitude<.02 ? 2.35 : 1.6));
+        const q = changeGain ? target : before.q;
+        state[j] = {p:q && (!before.q || Math.abs(p-before.p)>=step) ? p : before.p, q};
+      }
+      frames.push(state.slice());
+      if (i%48===0) await progress(.88+.12*i/count);
+    }
+    await progress(1);
+    return frames;
+  }
+
+  // An eight-second asset advances by playback speed / fps per frame.
+  // For long runs, move the reset to a quieter seam within the last 1.4 s
+  // of the safe budget. A constant tone retains the latest possible reset.
+  function quietRenewals(frames,fps) {
+    const renewals = new Uint32Array(frames.length);
+    for (let j=0;j<slots.length;j++) {
+      let used=0, best=-1, bestAge=0, bestCost=Infinity;
+      for (let i=0;i<frames.length;i++) {
+        const cmd=frames[i][j];
+        if (!cmd.q) {
+          used=0;
+          best=-1;
+          bestCost=Infinity;
+          continue;
+        }
+        if (used>=renewalAt-1.4) {
+          const cost=gain(frames[i-1][j].q)+.45*gain(cmd.q);
+          if (cost<=bestCost) {
+            bestCost=cost;
+            best=i;
+            bestAge=used;
+          }
+          if (used>=renewalAt) {
+            renewals[best] |= 1<<j;
+            used-=bestAge;
+            best=-1;
+            bestCost=Infinity;
+          }
+        }
+        used+=frequency(cmd.p)/slots[j].base/fps;
+      }
+    }
+    return renewals;
+  }
+
+  // Each frame is a complete snapshot. Never parse a missed row to
+  // reach a later one. The generation digit survives skipped renewals.
+  const wire=[0,1,2,3,4,5,13,14,15,6,10,12,7,8,9,11,16,17,18,19];
+  const allowed=/^[0-9., -]+$/;
+  const pitchBias=160;
+  const basePitch=slots.map(slot=>pitch(slot.base));
+  const speedTable=Array.from({length:384},(_,i)=>2**((i-pitchBias)/96));
+  function encode(frames,fps) {
+    if (!Object.values(formats).includes(fps) || !frames.length || frames.length>fps*maxSeconds) throw Error('Invalid duration or frame rate.');
+    const chunks=[],flags=slots.map(()=>0),resets=quietRenewals(frames,fps);
+    let width=0;
+    for(const row of frames) for(let k=width;k<wire.length;k++) if(row[wire[k]].q) width=k+1;
+    width=Math.max(width,2);
+    for(let i=0;i<frames.length;i++) {
+      if(i%fps===0) chunks.push([]);
+      const codes=[];
+      for(let k=0;k<width;k++){
+        const j=wire[k],{q,p}=frames[i][j];
+        if(!q) {codes.push(0);continue;}
+        const index=p-basePitch[j]+pitchBias;
+        if(!Number.isInteger(q)||q<1||q>24||!Number.isInteger(index)||!speedTable[index]||
+          p<slots[j].origin||p>pitch(slots[j].high)) throw Error('Invalid pitch or level.');
+        if((resets[i]&(1<<j)) || (i && !frames[i-1][j].q)) flags[j]^=10000;
+        codes.push(flags[j]+index*24+q);
+      }
+      chunks.at(-1).push(codes.join(','));
+    }
+    return ['13',fps,frames.length,chunks.map(rows=>rows.join('.')).join(' ')].join('-');
+  }
+  function decode(text) {
+    text=text.trim();
+    if(/^10-[0-9]{1,19}$/.test(text)) return {id:text.slice(3)};
+    if(!text.startsWith('13-')) return legacy(text);
+    if(!allowed.test(text)) throw Error('Unexpected song character.');
+    const fields=text.split('-'),fps=Number(fields[1]),count=Number(fields[2]);
+    const chunks=fields[3]?.split(' ');
+    if(fields.length!==4||!Object.values(formats).includes(fps)||!Number.isInteger(count)||
+       count<1||count>maxSeconds*fps||chunks.length!==Math.ceil(count/fps)) throw Error('Invalid song header.');
+    const frames=[],last=slots.map(()=>0);
+    let width;
+    for(const chunk of chunks){
+      const rows=chunk.split('.');
+      if(rows.length!==Math.min(fps,count-frames.length)) throw Error('Missing song frames.');
+      for(const line of rows){
+        const codes=line.split(',');
+        width ??= codes.length;
+        if(width<2||width>slots.length||codes.length!==width) throw Error('Invalid voice count.');
+        const row=slots.map(silence);
+        codes.forEach((token,k)=>{
+          if(!/^(0|[1-9][0-9]{0,4})$/.test(token)) throw Error('Invalid token.');
+          const j=wire[k],n=Number(token);
+          if(n){
+            const value=(n%10000)-1,idx=Math.floor(value/24),p=idx+basePitch[j]-pitchBias;
+            if(n>=20000||!speedTable[idx]||p<slots[j].origin||p>pitch(slots[j].high)) throw Error('Invalid speed.');
+            row[j]={p,q:value%24+1,restart:!last[j] || (last[j]>10000)!==(n>10000)};
+          }
+          last[j]=n;
+        });
+        frames.push(row);
+      }
+    }
+    return {frames,fps,width};
+  }
+
+  function legacy(text) {
+    const parts = text.trim().split('|');
+    if (parts.length===2 && parts[0]==='A10' && /^\d{1,19}$/.test(parts[1]) && !/^0+$/.test(parts[1])) return {id:parts[1]};
+    const fps=Number(parts[1]), count=Number(parts[2]);
+    const adaptive=parts[0]==='C12';
+    if ((!adaptive && parts[0]!=='C11')||parts.length!==4||!Object.values(formats).includes(fps)||
+        !Number.isInteger(count)||count<=0||count>fps*maxSeconds) throw Error('Invalid audio string.');
+    const chunks=parts[3].split('~').map(chunk=>chunk.split('.'));
+    if (chunks.length!==Math.ceil(count/fps)||chunks.some((c,i)=>c.length!==Math.min(fps,count-i*fps))) throw Error('Wrong chunk length.');
+    let state=slots.map(silence);
+    const frames=[];
+    for (const lines of chunks) for (const [index,line] of lines.entries()) {
+      if (!line.startsWith(':')) throw Error('Missing frame marker.');
+      let pos=1, skip=0;
+      state=state.map((old,k)=>{
+        const j=adaptive ? order[k] : k;
+        const full=!index || (adaptive && k<coreSize && index%2===0);
+        if (full && skip) throw Error('Bad checkpoint.');
+        if (full && (pos===line.length || line[pos]==='!' || line[pos]==='`')) throw Error('Missing checkpoint.');
+        if (line[pos]==='`' && !skip) {
+          skip=alphabet.indexOf(line[pos+1]);
+          if (skip<3 || k+skip>slots.length) throw Error('Bad skip.');
+          pos+=2;
+        }
+        if (skip>0 || pos===line.length || line[pos]==='!') {
+          if (skip>0) skip--;
+          else if (line[pos]==='!') pos++;
+          return {...old,restart:false};
+        }
+        const renew=line[pos]==="'";
+        if (renew) pos++;
+        const a=alphabet.indexOf(line[pos++]);
+        if (a<0||a>80) throw Error('Invalid gain.');
+        if (a<=16) {
+          if (renew || (a && (full || !old.q))) throw Error('Missing pitch.');
+          return {p:old.p,q:a,restart:false};
+        }
+        const b=alphabet.indexOf(line[pos++]);
+        if (b<0) throw Error('Truncated pitch.');
+        const p=slots[j].origin+Math.floor((a-17)/16)*alphabet.length+b;
+        if (p>pitch(slots[j].high)) throw Error('Invalid pitch.');
+        return {p,q:1+(a-17)%16,restart:renew||!old.q};
+      });
+      if (pos!==line.length) throw Error('Extra frame data.');
+      if(adaptive) {
+        const row=[];
+        order.forEach((j,k)=>row[j]=state[k]);
+        frames.push(row);
+      } else frames.push(state);
+    }
+    // Upgrade older three-decibel levels for the new two-decibel mixer.
+    for(const row of frames) for(const v of row) if(v.q) v.q=level(10**((v.q-16)*3/20));
+    return {frames,fps};
+  }
+
+  function waveBank() {
+    const srcRate = 32768, len = srcRate * 8;
+    const bands = [220,1400,6500];
+    const noise = bands.map(base => {
+      const re = new Float64Array(len), im = new Float64Array(len);
+      const lo = base / 2 ** (1/3), hi = base * 2 ** (1/3);
+      let rng = (0x12345678 + base) | 0;
+      for (let k = Math.ceil(lo * len / srcRate); k <= Math.floor(hi * len / srcRate); k++) {
+        rng ^= rng << 13; rng ^= rng >>> 17; rng ^= rng << 5;
+        const hz = k * srcRate / len;
+        const amp = Math.sin(Math.min((hz-lo)/(hi-lo)*12,(hi-hz)/(hi-lo)*12,1) * Math.PI/2);
+        const phase = tau * (rng >>> 0) / 4294967296;
+        re[k] = re[len-k] = amp * Math.cos(phase);
+        im[k] = amp * Math.sin(phase);
+        im[len-k] = -im[k];
+      }
+      fft(re,im,true);
+      let peak = 0;
+      for (const v of re) peak = Math.max(peak,Math.abs(v));
+      return Float32Array.from(re,v => Math.round(v * .7 / peak * 32767) / 32768);
+    });
+    return {noise,srcRate};
+  }
+
+  let cachedWaves;
+  function render({frames,fps}, outputRate = 24000) {
+    const out = new Float32Array(Math.ceil(frames.length * outputRate / fps));
+    const phase = slots.map(() => 0);
+    const {noise,srcRate} = cachedWaves ||= waveBank();
+    for (let frame = 0; frame < frames.length; frame++) {
+      const start = Math.floor(frame * outputRate / fps), end = Math.min(out.length,Math.floor((frame+1) * outputRate / fps));
+      frames[frame].forEach(({p,q,restart},j) => {
+        // Model the intermediate volume update at 60 Hz, including a short
+        // release on the previous pitch when the slot goes silent.
+        const old=frames[frame-1]?.[j];
+        const previous=restart ? 0 : gain(old?.q || 0);
+        if (!q && !previous) return;
+        const slot=slots[j], f=slot.base*speedTable[(q?p:old.p)-basePitch[j]+pitchBias], target=gain(q);
+        if (restart) phase[j]=0;
+        const half=target && Math.abs(target-previous)<.012
+          ? target : previous+.55*(target-previous);
+        const changeAt=start+Math.round(outputRate/60);
+        const table = slot.kind === 'noise' ? noise[[0,1,1,2][j-12]] : null;
+        const step = slot.kind === 'noise' ? srcRate * f / slot.base / outputRate : f / outputRate * (table?.length || 1);
+        const period = table?.length || 1;
+        const delta=Math.abs(p-(old?.p ?? p));
+        const slide=!table && !restart && q>=5 && delta>=2 && delta<=10;
+        const firstStep=slide ? (step+frequency(old.p)/outputRate)*.5 : step;
+        let t = phase[j];
+        for (let i = start; i < end; i++) {
+          const volume=i<changeAt ? half : target;
+          if (table) {
+            const k = Math.floor(t), fraction = t - k;
+            out[i] += volume * (table[k] + (table[(k+1) % period] - table[k]) * fraction);
+          } else {
+            out[i] += volume * .7 * Math.sin(tau * t);
+          }
+          t += i<changeAt ? firstStep : step;
+          if (t >= period) t %= period;
+        }
+        phase[j] = t;
+      });
+    }
+    return out;
+  }
+
+  function wav(samples, sr) {
+    const bytes = new Uint8Array(44 + samples.length * 2);
+    const d = new DataView(bytes.buffer);
+    const tag = (offset,s) => bytes.set(Array.from(s,c => c.charCodeAt(0)),offset);
+    tag(0,'RIFF'); d.setUint32(4,bytes.length-8,true); tag(8,'WAVE'); tag(12,'fmt ');
+    d.setUint32(16,16,true); d.setUint16(20,1,true); d.setUint16(22,1,true);
+    d.setUint32(24,sr,true); d.setUint32(28,2*sr,true); d.setUint16(32,2,true); d.setUint16(34,16,true);
+    tag(36,'data'); d.setUint32(40,bytes.length-44,true);
+    for (let i = 0; i < samples.length; i++) d.setInt16(44+2*i,Math.round(clamp(samples[i],-1,1)*32767),true);
+    return bytes;
+  }
+
+  return {alphabet,order:wire,coreSize,allowed,speedTable,basePitch,pitchBias,rate,maxSeconds,formats,slots,gain,frequency,pitch,analyze,encode,decode,render,wav,waveBank};
+})();
+if (typeof module !== 'undefined' && module.exports) module.exports = CatAudio;
+
+
+</script>
+<script>
+// Generates only the song's clipboard format and Catweb setup blocks.
+const CatSongSetup = (() => {
+  const partLimit = 198990;
+  const letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz';
+  const pairs = [
+    ',1','0,',',2','12','15','9,','2,','13','1,','5,','3,','7,','6,',
+    '14','4,','8,',',5',',3','17',',4','16','18',',0','21','29','32',
+    ',6','28','22','19','55','23','11','27','51','25','26','31',',7',
+    '42','33','24','58','45','20','59','36','50','53','78','47','30'
+  ];
+  const packedPairs = new Map(pairs.map((pair, i) => [pair, letters[i]]));
+
+  function pack(numeric) {
+    let result = '';
+    for (let i = 0; i < numeric.length;) {
+      const symbol = packedPairs.get(numeric.slice(i, i + 2));
+      if (symbol) {
+        result += symbol;
+        i += 2;
+      } else {
+        result += numeric[i++];
+      }
+    }
+    return result;
+  }
+
+  function splitParts(text) {
+    const parts = [];
+    for (let start = 0; start < text.length;) {
+      let end = Math.min(start + partLimit, text.length);
+      if (end < text.length && text.length - end < 32) end -= 32;
+      // Keep space delimiters away from the edges of paste fields.
+      while (end < text.length && (text[end - 1] === ' ' || text[end] === ' ')) end--;
+      parts.push(text.slice(start, end));
+      start = end;
+    }
+    return parts;
+  }
+
+  function script(partCount, numericOnly, songNumber = 1) {
+    const name = String(songNumber);
+    if (!/^[1-9][0-9]{0,2}$/.test(name)) throw Error('Choose a song number from 1 to 999.');
+    if (!Number.isInteger(partCount) || partCount < 1 || partCount > 16) {
+      throw Error('Invalid number of song parts.');
+    }
+
+    const slot = (value, l) => ({value, t:'string', ...(l ? {l} : {})});
+    const variable = id => slot(id,'variable');
+    const action = (id,...text) => ({id:String(id),text});
+    const set = (id, text) => action(11,'Set',variable(id),'to',slot(text,'any'));
+    const audio = '88000', piece = '88220';
+    const actions = [set(audio,'Paste part 1 here')];
+    for (let i = 2; i <= partCount; i++) {
+      actions.push(set(piece,'Paste part '+i+' here'), set(audio,'{88000}{88220}'));
+    }
+    if (partCount > 1) actions.push(set(piece,''));
+    if (!numericOnly) {
+      // Expand once when the song starts. The private player uses the
+      // same numeric frames and timing it already supports.
+      actions.push(...pairs.map((pair,i) => action(43,'Replace',slot(letters[i]),
+        'in',variable(audio),'by',slot(pair))));
+    }
+    actions.push(action(132,'Run function',slot('cw_play','function'),
+      {value:[],t:'tuple'},'\u001a',slot('','variable?')));
+
+    const symbols = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ';
+    let next = (Number(name) - 1) * 96;
+    const id = () => {
+      const i = next++;
+      return letters[Math.floor(i / 3844)] + symbols[Math.floor(i / 62) % 62] + symbols[i % 62];
+    };
+    const fn = {
+      id:'6',globalid:id(),x:'4700',y:'4900',width:'380',
+      text:['Define function',slot('song '+name,'function')],
+      actions:actions.map(block=>({...block,globalid:id()})),
+    };
+    return [{class:'script',enabled:'true',globalid:id(),content:[fn]}];
+  }
+
+  return {pack,splitParts,script};
+})();
+if (typeof module !== 'undefined' && module.exports) module.exports = CatSongSetup;
+
+</script>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const ui = Object.fromEntries([
+  'legacy','upgrade','file','profile','convert','previews','original','preview',
+  'status','size','parts','numeric','copyAll','copyJSON','songNumber','instructions',
+  'setup','fallbackLabel','fallback',
+].map(id => [id,$(id)]));
+let originalUrl, previewUrl;
+let numericAudio = '';
+let parts = [];
+let duration = 0;
+
+function status(message) { ui.status.textContent = message; }
+function releasePreview() {
+  for (const player of [ui.original, ui.preview]) {
+    player.pause();
+    player.removeAttribute('src');
+    player.load();
+  }
+  if (originalUrl) URL.revokeObjectURL(originalUrl);
+  if (previewUrl) URL.revokeObjectURL(previewUrl);
+  originalUrl = previewUrl = undefined;
+  ui.previews.hidden = true;
+}
+
+function showInstructions() {
+  const song = /^\d{1,3}$/.test(ui.songNumber.value) && Number(ui.songNumber.value)>0
+    ? Number(ui.songNumber.value) : 1;
+  ui.instructions.textContent = 'Import the JSON alongside your private player. Fill the numbered slots with the matching parts, then run song '+song+'.';
+  if (ui.numeric.checked && parts.length === 1) {
+    ui.instructions.textContent += ' You can also paste this string directly into your player.';
+  }
+}
+
+function setOutput(wire, seconds = 0) {
+  numericAudio = wire;
+  duration = seconds;
+  renderOutput();
+}
+
+function renderOutput() {
+  const text = ui.numeric.checked ? numericAudio : CatSongSetup.pack(numericAudio);
+  parts = CatSongSetup.splitParts(text);
+  ui.parts.replaceChildren();
+  ui.copyAll.disabled = !text;
+  ui.copyAll.textContent = parts.length > 1 ? 'Copy all parts' : 'Copy audio string';
+  ui.size.hidden = ui.setup.hidden = ui.parts.hidden = !text;
+  ui.fallbackLabel.hidden = true;
+  ui.fallback.value = '';
+  if (!text) return;
+  ui.size.textContent = text.length.toLocaleString() + ' characters'
+    + (duration ? ' · ' + duration.toFixed(1) + ' s' : '')
+    + ' · ' + parts.length + (parts.length === 1 ? ' part' : ' parts');
+  for (const [i, part] of parts.entries()) {
+    const group = document.createElement('div');
+    const heading = document.createElement('div');
+    heading.className = 'part-heading';
+    const label = document.createElement('label');
+    label.htmlFor = 'part-' + (i + 1);
+    label.textContent = 'Part ' + (i + 1) + ' of ' + parts.length;
+    const field = document.createElement('textarea');
+    field.id = label.htmlFor;
+    field.rows = 2;
+    field.readOnly = true;
+    field.spellcheck = false;
+    field.wrap = 'off';
+    field.value = part;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = 'Copy part ' + (i + 1);
+    button.addEventListener('click',()=>copyText(part,'Copied part ' + (i + 1) + '.',field));
+    heading.append(label,button);
+    group.append(heading,field);
+    ui.parts.append(group);
+  }
+  showInstructions();
+}
+function setBusy(busy) {
+  for (const control of [ui.file,ui.profile,ui.convert,ui.upgrade]) control.disabled = busy;
+}
+function downmix(buffer) {
+  const channels = Array.from({length:buffer.numberOfChannels},(_,i) => buffer.getChannelData(i));
+  if (channels.length === 1) return channels[0];
+  const power = channels.map(() => 0);
+  const mono = new Float32Array(buffer.length);
+  let monoPower = 0;
+  for (let i = 0; i < mono.length; i++) {
+    let sum = 0;
+    for (let j = 0; j < channels.length; j++) {
+      const sample = channels[j][i];
+      sum += sample;
+      power[j] += sample * sample;
+    }
+    mono[i] = sum / channels.length;
+    monoPower += mono[i] * mono[i];
+  }
+  const strongest = power.indexOf(Math.max(...power));
+  return monoPower < power[strongest] * .12 ? channels[strongest] : mono;
+}
+async function convert() {
+  const file = ui.file.files[0];
+  if (!file) { status('Choose an audio file first.'); return; }
+  setBusy(true);
+  setOutput('');
+  releasePreview();
+  try {
+    status('Reading audio...');
+    const context = new OfflineAudioContext(1,1,CatAudio.rate);
+    const source = await context.decodeAudioData(await file.arrayBuffer());
+    if (source.duration > CatAudio.maxSeconds) throw Error('Trim the source to 7 minutes or less.');
+    const fps = CatAudio.formats[ui.profile.value];
+    const frames = await CatAudio.analyze(downmix(source),fps,progress => {
+      status('Converting ' + Math.round(progress * 100) + '%');
+      return new Promise(resolve => setTimeout(resolve,0));
+    });
+    const payload = CatAudio.encode(frames,fps);
+    status('Rendering preview...');
+    await new Promise(resolve => setTimeout(resolve,0));
+    const previewWav = CatAudio.wav(CatAudio.render(CatAudio.decode(payload)),24000);
+    originalUrl = URL.createObjectURL(file);
+    previewUrl = URL.createObjectURL(new Blob([previewWav],{type:'audio/wav'}));
+    ui.original.src = originalUrl;
+    ui.preview.src = previewUrl;
+    ui.previews.hidden = false;
+    setOutput(payload,source.duration);
+    status('Ready to copy.');
+    if (frames.every(row => row.every(v => !v.q))) status('The converted audio is silent. Check the source level.');
+  } catch (error) {
+    releasePreview();
+    status(error.name === 'EncodingError' ? 'This browser could not decode the file.' : error.message);
+  } finally {
+    setBusy(false);
+  }
+}
+for (const control of [ui.file,ui.profile]) control.addEventListener('change',() => {
+  releasePreview();
+  setOutput('');
+  status('Press Convert to make a new string.');
+});
+ui.convert.addEventListener('click',convert);
+ui.upgrade.addEventListener('click',()=>{
+  try {
+    const source=ui.legacy.value.trim();
+    if(!/^C1[12][|]/.test(source)) throw Error('Paste the complete C11 or C12 song.');
+    const {frames,fps}=CatAudio.decode(source);
+    const data=CatAudio.encode(frames,fps);
+    releasePreview();
+    setOutput(data,frames.length/fps);
+    status('Ready. Reconvert the original file for the new sound analysis.');
+  } catch(error){status(error.message);}
+});
+ui.numeric.addEventListener('change',renderOutput);
+ui.songNumber.addEventListener('input',showInstructions);
+ui.copyAll.addEventListener('click',()=>{
+  const message = parts.length > 1 ? 'Copied all parts, one per line.' : 'Copied.';
+  return copyText(parts.join('\n'),message);
+});
+ui.copyJSON.addEventListener('click',()=>{
+  try {
+    const script = CatSongSetup.script(parts.length,ui.numeric.checked,ui.songNumber.value);
+    return copyText(JSON.stringify(script),'Copied playback JSON.');
+  } catch(error) {
+    status(error.message);
+  }
+});
+
+async function copyText(text, message, field) {
+  if (!text) return;
+  ui.fallbackLabel.hidden = true;
+  try {
+    await navigator.clipboard.writeText(text);
+    status(message);
+    return;
+  } catch {
+    if (!field) {
+      ui.fallbackLabel.hidden = false;
+      ui.fallback.value = text;
+      ui.fallback.classList.add('clipboard-staging');
+      field = ui.fallback;
+    }
+    field.focus();
+    field.select();
+  }
+  let copied = false;
+  try {
+    copied = document.execCommand?.('copy') === true;
+  } catch {
+    // The selected text remains available for manual copying.
+  }
+  ui.fallback.classList.remove('clipboard-staging');
+  if (copied) {
+    ui.fallbackLabel.hidden = true;
+    ui.fallback.value = '';
+    status(message);
+  } else {
+    status('Text selected. Press Ctrl+C or Command+C to copy it.');
+  }
+}
+for (const [playing,other] of [[ui.original,ui.preview],[ui.preview,ui.original]]) {
+  playing.addEventListener('play',() => other.pause());
+}
+</script>
 <script src="assets/site.js"></script>
 </body>
 </html>

@@ -1,20 +1,482 @@
 <!doctype html>
 <html lang="en">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Steganography - file.rbx</title>
-  <link rel="stylesheet" href="assets/style.css">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Steganography - file.rbx</title>
+<link rel="stylesheet" href="assets/style.css">
+<link rel="stylesheet" href="assets/tools.css">
 </head>
-<body>
+<body class="">
 <main>
-  <h1>Steganography</h1>
-  <p class="lead">File.rbx tool</p>
-  <div class="panel">
-    <!-- TOOL: replace this paragraph with the tool's code -->
-    <p>This tool has not been moved over yet.</p>
+<div class="page-head"><h1>Steganography</h1><p class="lead">Read a hidden message out of an image.</p></div>
+<div class="panel">
+
+<div class="field">
+  <label for="fileInput">Image (you can also paste one)</label><input type="file" id="fileInput" accept="image/*">
+</div>
+<div class="row">
+  <button id="autoBtn" disabled>Auto-Detect &amp; Decode</button>
+</div>
+<div id="prog"><div id="progText">Scanning...</div><div id="progBar"><div id="progFill"></div></div></div>
+<div id="status"></div>
+<label for="out">Decoded message</label>
+<input type="text" id="out" readonly placeholder="..."><div class="row"><button class="secondary" data-copy="out">Copy</button></div>
+</div>
+
+<details id="adv" class="panel">
+  <summary>Advanced — manual color override</summary>
+  <div class="ab">
+    <div class="fr">
+      <label>BG</label>
+      <input type="color" id="bgPicker" value="#000000">
+      <span id="bgHex">#000000</span>
+      <button id="pbg" disabled style="font-size:11px;padding:2px 7px;">Pick</button>
+    </div>
+    <div class="fr">
+      <label>Bit 0</label>
+      <input type="color" id="b0p" value="#000000">
+      <span id="b0h">#000000</span>
+      <button id="pb0" disabled style="font-size:11px;padding:2px 7px;">Pick</button>
+    </div>
+    <div class="fr">
+      <label>Bit 1</label>
+      <input type="color" id="b1p" value="#000000">
+      <span id="b1h">#000000</span>
+      <button id="pb1" disabled style="font-size:11px;padding:2px 7px;">Pick</button>
+    </div>
+    <div><button id="decodeManualBtn" disabled>Decode with above colors</button></div>
+    <hr class="s">
+    <label>Debug</label>
+    <textarea id="dbg" rows="6" readonly></textarea>
   </div>
+</details>
+
+<!-- Pixel picker modal -->
+<div id="pm">
+  <button id="pmClose">✕</button>
+  <div id="pmHint">Move to hover · click to re-centre · arrow keys · Enter to confirm · ESC to cancel</div>
+  <div id="pmWrap"><canvas id="pmCanvas"></canvas><div id="pmBox"></div></div>
+  <div id="pmInfo">—</div>
+  <div id="pmBtns">
+    <button id="pmOk">Use this color</button>
+    <button id="pmCancel">Cancel</button>
+  </div>
+</div>
+
+<canvas id="wc" style="display:none;"></canvas>
 </main>
+<script>
+(function(){
+
+const wc        = document.getElementById('wc');
+const wctx      = wc.getContext('2d');
+const fileInput = document.getElementById('fileInput');
+const autoBtn   = document.getElementById('autoBtn');
+const decodeManualBtn = document.getElementById('decodeManualBtn');
+const bgPicker  = document.getElementById('bgPicker');
+const b0p       = document.getElementById('b0p');
+const b1p       = document.getElementById('b1p');
+const bgHexEl   = document.getElementById('bgHex');
+const b0h       = document.getElementById('b0h');
+const b1h       = document.getElementById('b1h');
+const outEl     = document.getElementById('out');
+const dbgEl     = document.getElementById('dbg');
+const statusEl  = document.getElementById('status');
+const progEl    = document.getElementById('prog');
+const progFill  = document.getElementById('progFill');
+const progText  = document.getElementById('progText');
+const pm        = document.getElementById('pm');
+const pmCanvas  = document.getElementById('pmCanvas');
+const pmCtx     = pmCanvas.getContext('2d');
+const pmBox     = document.getElementById('pmBox');
+const pmInfo    = document.getElementById('pmInfo');
+const pmOk      = document.getElementById('pmOk');
+
+const START_SEQ = '101010011001101011010';
+const END_SEQ   = '110011010110100110011';
+
+// Pre-compute the transition string of START_SEQ:
+// 'D' = this bit differs from previous, 'S' = same
+// DDDDDSDSDSDSDDDDSDDD  (length 20, one less than START_SEQ)
+const START_TRANS = (()=>{
+  let t='';
+  for(let i=1;i<START_SEQ.length;i++) t+=START_SEQ[i]===START_SEQ[i-1]?'S':'D';
+  return t;
+})();
+// Also need END transition
+const END_TRANS = (()=>{
+  let t='';
+  for(let i=1;i<END_SEQ.length;i++) t+=END_SEQ[i]===END_SEQ[i-1]?'S':'D';
+  return t;
+})();
+
+const ZOOM=20, VRAD=12;
+const CSIZE=(VRAD*2+1)*ZOOM;
+pmCanvas.width=CSIZE; pmCanvas.height=CSIZE;
+pmCanvas.style.width=CSIZE+'px'; pmCanvas.style.height=CSIZE+'px';
+pmCtx.imageSmoothingEnabled=false;
+pmBox.style.width=ZOOM+'px'; pmBox.style.height=ZOOM+'px';
+
+let pix=null, W=0, H=0;
+let pmTarget=null, pmCX=0, pmCY=0, pmColor=null;
+
+// ── Load ─────────────────────────────────────────────────────────────────────
+document.addEventListener('paste',e=>{
+  for(const it of (e.clipboardData||e.originalEvent.clipboardData).items)
+    if(it.type.includes('image')){ loadBlob(it.getAsFile()); e.preventDefault(); break; }
+});
+fileInput.addEventListener('change',e=>{ if(e.target.files[0]) loadBlob(e.target.files[0]); });
+
+function loadBlob(file){
+  const r=new FileReader();
+  r.onload=ev=>{
+    const img=new Image();
+    img.onload=()=>{
+      W=img.width; H=img.height;
+      wc.width=W; wc.height=H;
+      wctx.imageSmoothingEnabled=false;
+      wctx.drawImage(img,0,0);
+      pix=wctx.getImageData(0,0,W,H).data;
+      autoBtn.disabled=false;
+      decodeManualBtn.disabled=false;
+      ['pbg','pb0','pb1'].forEach(id=>document.getElementById(id).disabled=false);
+      setStatus('Loaded '+W+'x'+H,'ok');
+    };
+    img.src=ev.target.result;
+  };
+  r.readAsDataURL(file);
+}
+
+// ── Helpers ──────────────────────────────────────────────────────────────────
+function hexToRgb(hex){
+  const m=/^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(hex);
+  return m?{r:parseInt(m[1],16),g:parseInt(m[2],16),b:parseInt(m[3],16)}:null;
+}
+function rgbToHex(r,g,b){ return '#'+((1<<24)+(r<<16)+(g<<8)+b).toString(16).slice(1).toUpperCase(); }
+function setHex(el,hex){ el.textContent=hex.toUpperCase(); }
+function setStatus(msg,t){ statusEl.textContent=msg; statusEl.className=t; }
+function clearStatus(){ statusEl.textContent=''; statusEl.className=''; }
+function tick(){ return new Promise(r=>setTimeout(r,0)); }
+
+function getPixel(x,y){ const i=(y*W+x)*4; return[pix[i],pix[i+1],pix[i+2]]; }
+
+// Are two RGB triples "same" within tolerance?
+function same(a,b,tol=2){
+  return Math.abs(a[0]-b[0])<=tol && Math.abs(a[1]-b[1])<=tol && Math.abs(a[2]-b[2])<=tol;
+}
+
+// ── Core: transition-based scan ──────────────────────────────────────────────
+// Convert a row of pixels to a transition string (D/S) based on color equality.
+// tol controls how close two pixels need to be to count as "same color".
+function rowTransitions(y, tol){
+  let t='';
+  let prev=getPixel(0,y);
+  for(let x=1;x<W;x++){
+    const cur=getPixel(x,y);
+    t+=same(prev,cur,tol)?'S':'D';
+    prev=cur;
+  }
+  return t;
+}
+
+// Find START_TRANS in a transition string, return the x position where START_SEQ begins
+// (i.e. x such that pixels x..x+20 encode START_SEQ)
+function findStartInTrans(trans){
+  const idx=trans.indexOf(START_TRANS);
+  if(idx===-1) return -1;
+  return idx; // pixel x=idx is the first pixel of START_SEQ in that row
+}
+
+// Given a row y and start x-position, extract the 3 colors:
+// pixel at startX = color A (first bit of START_SEQ = '1')
+// step through START_SEQ to find which pixels are '0' vs '1'
+// the most frequent color among '1' pixels = c1, among '0' pixels = c0
+// Then bg = the most frequent color in the rest of the row
+function extractColorsFromRow(y, startX, tol){
+  // We know the START_SEQ pattern, so we know which pixel is which bit
+  // But we don't know which actual color = 0 and which = 1.
+  // Strategy: collect all pixels in START_SEQ region, cluster into 2 groups.
+  const seqPixels=[];
+  for(let i=0;i<START_SEQ.length;i++){
+    const x=startX+i;
+    if(x>=W) return null;
+    seqPixels.push({bit:parseInt(START_SEQ[i]), col:getPixel(x,y)});
+  }
+
+  // Find the two cluster centers by grouping pixels that are "same" together
+  // Use the first pixel as seed for group A
+  const gA=[], gB=[];
+  const seed=seqPixels[0].col;
+  for(const p of seqPixels){
+    if(same(p.col,seed,tol)) gA.push(p);
+    else gB.push(p);
+  }
+  if(gA.length===0||gB.length===0) return null;
+
+  // Average color of each group
+  const avg=arr=>{
+    const s=arr.reduce((a,p)=>({r:a.r+p.col[0],g:a.g+p.col[1],b:a.b+p.col[2]}),{r:0,g:0,b:0});
+    return[Math.round(s.r/arr.length),Math.round(s.g/arr.length),Math.round(s.b/arr.length)];
+  };
+  const colA=avg(gA), colB=avg(gB);
+
+  // Determine which group corresponds to bit '1' in the START_SEQ
+  // Seed pixel is START_SEQ[0]='1', so group A = bit 1 color, group B = bit 0 color
+  // (assuming seed maps to first bit)
+  let c1=colA, c0=colB;
+
+  // Find bg: most frequent color in the entire row that is NOT c0 or c1
+  const counts=new Map();
+  for(let x=0;x<W;x++){
+    const col=getPixel(x,y);
+    if(!same(col,c0,tol)&&!same(col,c1,tol)){
+      const k=(col[0]<<16)|(col[1]<<8)|col[2];
+      counts.set(k,(counts.get(k)||0)+1);
+    }
+  }
+  let bgCol=null;
+  if(counts.size>0){
+    const best=[...counts.entries()].sort((a,b)=>b[1]-a[1])[0][0];
+    bgCol=[((best>>16)&0xff),((best>>8)&0xff),(best&0xff)];
+  } else {
+    // If no other color, bg might be same as one of the bit colors — use whole row most common
+    const allCounts=new Map();
+    for(let x=0;x<W;x++){
+      const col=getPixel(x,y);
+      const k=(col[0]<<16)|(col[1]<<8)|col[2];
+      allCounts.set(k,(allCounts.get(k)||0)+1);
+    }
+    const best=[...allCounts.entries()].sort((a,b)=>b[1]-a[1])[0][0];
+    bgCol=[(best>>16)&0xff,(best>>8)&0xff,best&0xff];
+  }
+
+  return{bg:bgCol, c0, c1};
+}
+
+// ── Decode from known colors ──────────────────────────────────────────────────
+// Uses tolerance-based matching (original approach)
+function decodeWithColors(bgCol, c0, c1, tol){
+  const bits=[];
+  for(let i=0;i<pix.length;i+=4){
+    const r=pix[i],g=pix[i+1],b=pix[i+2];
+    const isBg =same([r,g,b],bgCol,tol);
+    const isC0 =same([r,g,b],c0,  tol);
+    const isC1 =same([r,g,b],c1,  tol);
+    if(isBg) continue;
+    if(isC0){ bits.push('0'); continue; }
+    if(isC1)  bits.push('1');
+  }
+  const bs=bits.join('');
+
+  let si=bs.indexOf(START_SEQ);
+  if(si===-1){
+    // partial match fallback
+    let best={i:-1,s:0};
+    const lim=Math.min(500,bs.length-START_SEQ.length);
+    for(let i=0;i<lim;i++){
+      let s=0; for(let j=0;j<START_SEQ.length;j++) if(bs[i+j]===START_SEQ[j]) s++;
+      if(s>best.s){best={i,s};if(s===START_SEQ.length)break;}
+    }
+    if(best.s<Math.floor(START_SEQ.length*.8))
+      throw new Error(`Start not found (best ${best.s}/${START_SEQ.length}). Bits:${bits.length}`);
+    si=best.i;
+  }
+
+  let ei=bs.indexOf(END_SEQ,si+START_SEQ.length);
+  if(ei===-1) ei=Math.min(si+1000,bs.length);
+
+  const data=bs.slice(si+START_SEQ.length,ei);
+  const chars=[];
+  for(let i=0;i+6<=data.length;i+=6){
+    const d=parseInt(data.slice(i,i+6),2);
+    if(d<=9) chars.push(d.toString());
+    else if(d<=35) chars.push(String.fromCharCode(97+d-10));
+    else if(d===36) chars.push('-');
+    else if(d===37) chars.push('|');
+    else if(d===38) chars.push('_');
+    else if(d===39) chars.push(' ');
+    else chars.push(`[${d}]`);
+  }
+  if(!chars.length) throw new Error('No data decoded');
+  const bad=chars.filter(c=>c.startsWith('[')).length;
+  if(bad/chars.length>0.3) throw new Error(`Gibberish: ${bad}/${chars.length} bad tokens`);
+  return chars.join('');
+}
+
+// ── Auto-detect ───────────────────────────────────────────────────────────────
+autoBtn.addEventListener('click', autoDetect);
+async function autoDetect(){
+  if(!pix) return;
+  autoBtn.disabled=true; decodeManualBtn.disabled=true;
+  progEl.style.display='block';
+  progFill.style.width='0%';
+  clearStatus();
+  outEl.value='';
+
+  const tols=[1,2,3,4,5,6,8,10];
+  let found=null;
+
+  // Scan every row at every tolerance
+  outer:
+  for(let t=0;t<tols.length&&!found;t++){
+    const tol=tols[t];
+    for(let y=0;y<H&&!found;y++){
+      if(y%10===0){
+        progFill.style.width=((t/tols.length + (y/H)/tols.length)*90)+'%';
+        progText.textContent=`tol ${tol} · row ${y}/${H}`;
+        await tick();
+      }
+
+      const trans=rowTransitions(y,tol);
+      const startX=findStartInTrans(trans);
+      if(startX===-1) continue;
+
+      // Found the transition pattern — extract colors
+      const cols=extractColorsFromRow(y,startX,tol);
+      if(!cols) continue;
+
+      // Try decoding with both orderings of c0/c1
+      for(const[a,b] of [[cols.c0,cols.c1],[cols.c1,cols.c0]]){
+        try{
+          const text=decodeWithColors(cols.bg,a,b,tol);
+          found={text,bg:cols.bg,c0:a,c1:b,tol,row:y};
+          break outer;
+        }catch(e){}
+      }
+    }
+  }
+
+  progFill.style.width='100%';
+  setTimeout(()=>{ progEl.style.display='none'; progFill.style.width='0%'; },400);
+
+  if(found){
+    outEl.value=found.text;
+    // Populate advanced pickers with found colors
+    const bghex=rgbToHex(...found.bg);
+    const c0hex=rgbToHex(...found.c0);
+    const c1hex=rgbToHex(...found.c1);
+    bgPicker.value=bghex; setHex(bgHexEl,bghex);
+    b0p.value=c0hex; setHex(b0h,c0hex);
+    b1p.value=c1hex; setHex(b1h,c1hex);
+    dbgEl.value=`Found on row ${found.row} tol=${found.tol}\nBG: ${bghex} RGB(${found.bg})\nBit0: ${c0hex} RGB(${found.c0})\nBit1: ${c1hex} RGB(${found.c1})\nChars: ${found.text.length}`;
+    setStatus('Decoded '+found.text.length+' characters','ok');
+  } else {
+    setStatus('Auto-detect failed. Use Advanced to pick colors manually.','err');
+    document.getElementById('adv').open=true;
+    dbgEl.value='Pattern not found in any row at any tolerance.\nTry picking BG/Bit0/Bit1 colors manually with the Pick buttons.';
+  }
+  autoBtn.disabled=false; decodeManualBtn.disabled=false;
+}
+
+// ── Manual decode ─────────────────────────────────────────────────────────────
+decodeManualBtn.addEventListener('click',()=>{
+  if(!pix) return;
+  const bg=hexToRgb(bgPicker.value);
+  const c0=hexToRgb(b0p.value);
+  const c1=hexToRgb(b1p.value);
+  const tol=5;
+  try{
+    const text=decodeWithColors([bg.r,bg.g,bg.b],[c0.r,c0.g,c0.b],[c1.r,c1.g,c1.b],tol);
+    outEl.value=text;
+    setStatus('Decoded '+text.length+' characters','ok');
+  }catch(e){
+    setStatus('Error: '+e.message,'err');
+    outEl.value='';
+  }
+});
+
+// ── Picker hex sync ───────────────────────────────────────────────────────────
+bgPicker.addEventListener('input',()=>setHex(bgHexEl,bgPicker.value));
+b0p.addEventListener('input',()=>setHex(b0h,b0p.value));
+b1p.addEventListener('input',()=>setHex(b1h,b1p.value));
+
+// ── Pixel picker ──────────────────────────────────────────────────────────────
+document.getElementById('pbg').onclick=()=>openPicker('bg');
+document.getElementById('pb0').onclick=()=>openPicker('b0');
+document.getElementById('pb1').onclick=()=>openPicker('b1');
+document.getElementById('pmClose').onclick=closePicker;
+document.getElementById('pmCancel').onclick=closePicker;
+pmOk.onclick=confirmPick;
+pm.addEventListener('click',e=>{ if(e.target===pm) closePicker(); });
+
+function openPicker(target){
+  if(!pix) return;
+  pmTarget=target; pmColor=null;
+  pmCX=Math.floor(W/2); pmCY=Math.floor(H/2);
+  redrawPicker();
+  pm.classList.add('open');
+}
+function closePicker(){ pm.classList.remove('open'); }
+function confirmPick(){
+  if(!pmColor) return;
+  const hex=rgbToHex(pmColor[0],pmColor[1],pmColor[2]);
+  if(pmTarget==='bg'){ bgPicker.value=hex; setHex(bgHexEl,hex); }
+  else if(pmTarget==='b0'){ b0p.value=hex; setHex(b0h,hex); }
+  else if(pmTarget==='b1'){ b1p.value=hex; setHex(b1h,hex); }
+  closePicker();
+}
+
+function redrawPicker(){
+  pmCtx.fillStyle='#000';
+  pmCtx.fillRect(0,0,CSIZE,CSIZE);
+  // Draw each source pixel as a ZOOM×ZOOM filled rect directly from pix data
+  for(let dy=-VRAD;dy<=VRAD;dy++){
+    for(let dx=-VRAD;dx<=VRAD;dx++){
+      const sx=pmCX+dx, sy=pmCY+dy;
+      if(sx<0||sx>=W||sy<0||sy>=H) continue;
+      const idx=(sy*W+sx)*4;
+      pmCtx.fillStyle=`rgb(${pix[idx]},${pix[idx+1]},${pix[idx+2]})`;
+      pmCtx.fillRect((VRAD+dx)*ZOOM,(VRAD+dy)*ZOOM,ZOOM,ZOOM);
+    }
+  }
+  // Grid
+  pmCtx.strokeStyle='rgba(0,0,0,0.3)'; pmCtx.lineWidth=1;
+  for(let x=0;x<=CSIZE;x+=ZOOM){ pmCtx.beginPath();pmCtx.moveTo(x+.5,0);pmCtx.lineTo(x+.5,CSIZE);pmCtx.stroke(); }
+  for(let y=0;y<=CSIZE;y+=ZOOM){ pmCtx.beginPath();pmCtx.moveTo(0,y+.5);pmCtx.lineTo(CSIZE,y+.5);pmCtx.stroke(); }
+  // Centre marker
+  pmBox.style.left=(VRAD*ZOOM)+'px'; pmBox.style.top=(VRAD*ZOOM)+'px';
+  const c=getPixel(pmCX,pmCY);
+  pmColor=c;
+  pmInfo.textContent=`${rgbToHex(c[0],c[1],c[2])}  RGB(${c[0]},${c[1]},${c[2]})  (${pmCX},${pmCY})`;
+}
+
+// Mouse move: move box to hovered cell, update info (don't re-centre)
+pmCanvas.addEventListener('mousemove',e=>{
+  const cx=Math.floor(e.offsetX/ZOOM), cy=Math.floor(e.offsetY/ZOOM);
+  if(cx<0||cx>VRAD*2||cy<0||cy>VRAD*2) return;
+  pmBox.style.left=(cx*ZOOM)+'px'; pmBox.style.top=(cy*ZOOM)+'px';
+  const sx=Math.max(0,Math.min(W-1,pmCX+(cx-VRAD)));
+  const sy=Math.max(0,Math.min(H-1,pmCY+(cy-VRAD)));
+  const c=getPixel(sx,sy);
+  pmColor=c;
+  pmInfo.textContent=`${rgbToHex(c[0],c[1],c[2])}  RGB(${c[0]},${c[1]},${c[2]})  (${sx},${sy})`;
+});
+
+// Click: re-centre on clicked pixel
+pmCanvas.addEventListener('click',e=>{
+  const cx=Math.floor(e.offsetX/ZOOM), cy=Math.floor(e.offsetY/ZOOM);
+  pmCX=Math.max(0,Math.min(W-1,pmCX+(cx-VRAD)));
+  pmCY=Math.max(0,Math.min(H-1,pmCY+(cy-VRAD)));
+  redrawPicker();
+});
+
+// Arrow keys
+document.addEventListener('keydown',e=>{
+  if(!pm.classList.contains('open')) return;
+  if(e.key==='Escape'){ closePicker(); return; }
+  if(e.key==='Enter'||e.key===' '){ e.preventDefault(); confirmPick(); return; }
+  const map={ArrowLeft:[-1,0],ArrowRight:[1,0],ArrowUp:[0,-1],ArrowDown:[0,1]};
+  if(!map[e.key]) return;
+  e.preventDefault();
+  const[dx,dy]=map[e.key];
+  pmCX=Math.max(0,Math.min(W-1,pmCX+dx));
+  pmCY=Math.max(0,Math.min(H-1,pmCY+dy));
+  redrawPicker();
+});
+
+})();
+</script>
 <script src="assets/site.js"></script>
 </body>
 </html>

@@ -1,20 +1,518 @@
 <!doctype html>
 <html lang="en">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Video - file.rbx</title>
-  <link rel="stylesheet" href="assets/style.css">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Video - file.rbx</title>
+<link rel="stylesheet" href="assets/style.css">
+<link rel="stylesheet" href="assets/tools.css">
 </head>
-<body>
+<body class="">
 <main>
-  <h1>Video</h1>
-  <p class="lead">File.rbx tool</p>
-  <div class="panel">
-    <!-- TOOL: replace this paragraph with the tool's code -->
-    <p>This tool has not been moved over yet.</p>
-  </div>
+<div class="page-head"><h1>Video</h1><p class="lead">Turn a video into sprite sheets.</p></div>
+
+    
+    <div class="split">
+        <div class="panel">
+            <div class="field">
+                <label for="gridX">Grid Columns</label>
+                <input type="number" id="gridX" min="2" max="30" value="8">
+            </div>
+            
+            <div class="field">
+                <label for="gridY">Grid Rows</label>
+                <input type="number" id="gridY" min="2" max="30" value="8">
+            </div>
+            
+            <div class="field">
+                <label for="numSheets">Number of Sprite Sheets</label>
+                <input type="number" id="numSheets" min="1" value="1">
+            </div>
+            
+            <div class="field">
+                <label for="videoInput">Select Video File</label>
+                <input type="file" id="videoInput" accept="video/*">
+            </div>
+            
+            <button id="generateBtn">Generate Sprite Sheets</button>
+            
+            <div class="progress" id="progressIndicator">
+                <div class="spinner"></div>
+                <span>Generating sprite sheets...</span>
+            </div>
+        </div>
+        
+        <div class="panel preview-container">
+            <h3>Animation Preview</h3>
+            <canvas id="previewCanvas" width="400" height="300"></canvas>
+            <div class="preview-info" id="previewInfo">No video loaded</div>
+        </div>
+    </div>
+    
+    <div class="panel">
+        <div class="info-grid">
+            <div class="info-item">
+                <div class="info-label">Sprite Sheet Dimensions</div>
+                <div class="info-value" id="dimensionsValue">-</div>
+            </div>
+            <div class="info-item">
+                <div class="info-label">Grid Size</div>
+                <div class="info-value" id="gridValue">-</div>
+            </div>
+            <div class="info-item">
+                <div class="info-label">Frame Delay</div>
+                <div class="info-value" id="delayValue">-</div>
+            </div>
+        </div>
+    </div>
+    
+    <div class="panel variables-box" id="variablesBox" style="display: none;">
+        <div class="variable">
+            <span class="variable-name">{l!771}</span> = <span class="variable-value" id="varGridX">-</span>
+        </div>
+        <div class="variable">
+            <span class="variable-name">{l!772}</span> = <span class="variable-value" id="varGridY">-</span>
+        </div>
+        <div class="variable">
+            <span class="variable-name">{l!773}</span> = <span class="variable-value" id="varPixelX">-</span>
+        </div>
+        <div class="variable">
+            <span class="variable-name">{l!774}</span> = <span class="variable-value" id="varPixelY">-</span>
+        </div>
+        <div class="variable">
+            <span class="variable-name">{l!775}</span> = <span class="variable-value" id="varDelay">-</span>
+        </div>
+    </div>
+    
+    <div class="panel">
+        <div class="output-header">
+            <h2 class="output-title">Generated Sprite Sheets</h2>
+        </div>
+        
+        <div id="canvasContainer">
+            <div class="status" id="statusMessage">No sprite sheets generated yet</div>
+        </div>
+        
+        <div class="download-section">
+            <button id="downloadAll" class="download-btn" disabled>Download All Sprite Sheets as ZIP</button>
+            <button id="downloadIndividual" class="download-btn secondary" disabled>Download All Sprite Sheets Individually</button>
+        </div>
+    </div>
+    
+    <div id="modal">
+        <img id="modalImg" src="" alt="Sprite Sheet Preview">
+    </div>
 </main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/FileSaver.js/2.0.5/FileSaver.min.js"></script>
+<script>
+        // DOM elements
+        const gridXInput = document.getElementById('gridX');
+        const gridYInput = document.getElementById('gridY');
+        const numSheetsInput = document.getElementById('numSheets');
+        const videoInput = document.getElementById('videoInput');
+        const generateBtn = document.getElementById('generateBtn');
+        const downloadAllBtn = document.getElementById('downloadAll');
+        const downloadIndividualBtn = document.getElementById('downloadIndividual');
+        const previewCanvas = document.getElementById('previewCanvas');
+        const previewCtx = previewCanvas.getContext('2d');
+        const previewInfo = document.getElementById('previewInfo');
+        const canvasContainer = document.getElementById('canvasContainer');
+        const statusMessage = document.getElementById('statusMessage');
+        const progressIndicator = document.getElementById('progressIndicator');
+        const modal = document.getElementById('modal');
+        const modalImg = document.getElementById('modalImg');
+        const dimensionsValue = document.getElementById('dimensionsValue');
+        const gridValue = document.getElementById('gridValue');
+        const delayValue = document.getElementById('delayValue');
+        const variablesBox = document.getElementById('variablesBox');
+        const varGridX = document.getElementById('varGridX');
+        const varGridY = document.getElementById('varGridY');
+        const varPixelX = document.getElementById('varPixelX');
+        const varPixelY = document.getElementById('varPixelY');
+        const varDelay = document.getElementById('varDelay');
+        
+        // Global variables
+        let spriteSheets = [];
+        let fps = 0;
+        let previewAnimationId = null;
+        let currentGridX = 0;
+        let currentGridY = 0;
+        let currentSheetWidth = 0;
+        let currentSheetHeight = 0;
+        let currentDelay = 0;
+        
+        // Event listeners
+        generateBtn.addEventListener('click', generateSpriteSheets);
+        downloadAllBtn.addEventListener('click', downloadAllSheetsAsZip);
+        downloadIndividualBtn.addEventListener('click', downloadAllSheetsIndividually);
+        modal.addEventListener('click', () => modal.style.display = 'none');
+        
+        // Generate sprite sheets function
+        async function generateSpriteSheets() {
+            const file = videoInput.files[0];
+            if (!file) {
+                alert('Please select a video file first');
+                return;
+            }
+            
+            const gridX = parseInt(gridXInput.value);
+            const gridY = parseInt(gridYInput.value);
+            const numSheets = parseInt(numSheetsInput.value);
+            
+            // Validate inputs
+            if (gridX < 2 || gridX > 30 || gridY < 2 || gridY > 30) {
+                alert('Grid values must be between 2 and 30');
+                return;
+            }
+            
+            if (numSheets < 1) {
+                alert('Number of sheets must be at least 1');
+                return;
+            }
+            
+            // Reset UI
+            resetUI();
+            
+            // Show progress indicator
+            progressIndicator.style.display = 'flex';
+            generateBtn.disabled = true;
+            
+            try {
+                // Create video element and load file
+                const video = document.createElement('video');
+                const url = URL.createObjectURL(file);
+                video.src = url;
+                
+                // Wait for video to load
+                await new Promise((resolve, reject) => {
+                    video.onloadedmetadata = resolve;
+                    video.onerror = reject;
+                });
+                
+                const framesPerSheet = gridX * gridY;
+                const totalFrames = framesPerSheet * numSheets;
+                const duration = video.duration;
+                fps = totalFrames / duration;
+                const frameDelay = (1 / fps).toFixed(3);
+                
+                // Store current settings
+                currentGridX = gridX;
+                currentGridY = gridY;
+                currentDelay = frameDelay;
+                
+                // Extract frames from video
+                const frames = await extractFrames(video, totalFrames, fps);
+                
+                // Generate sprite sheets
+                for (let sheetIndex = 0; sheetIndex < numSheets; sheetIndex++) {
+                    const sheetFrames = frames.slice(
+                        sheetIndex * framesPerSheet, 
+                        (sheetIndex + 1) * framesPerSheet
+                    );
+                    
+                    const spriteSheet = createSpriteSheet(sheetFrames, gridX, gridY);
+                    spriteSheets.push(spriteSheet);
+                    
+                    // Display sprite sheet
+                    displaySpriteSheet(spriteSheet, sheetIndex);
+                }
+                
+                // Store sheet dimensions (ENTIRE SPRITESHEET dimensions)
+                currentSheetWidth = spriteSheets[0].width;
+                currentSheetHeight = spriteSheets[0].height;
+                
+                // Update info display
+                updateInfoDisplay(currentSheetWidth, currentSheetHeight, gridX, gridY, frameDelay);
+                
+                // Update variables display
+                updateVariablesDisplay();
+                
+                // Start preview animation
+                startPreviewAnimation();
+                
+                // Enable download buttons
+                downloadAllBtn.disabled = false;
+                downloadIndividualBtn.disabled = false;
+                
+                // Update status
+                statusMessage.textContent = `${numSheets} sprite sheet${numSheets > 1 ? 's' : ''} generated successfully`;
+                
+            } catch (error) {
+                console.error('Error generating sprite sheets:', error);
+                statusMessage.textContent = 'Error generating sprite sheets. Please try again.';
+            } finally {
+                // Hide progress indicator
+                progressIndicator.style.display = 'none';
+                generateBtn.disabled = false;
+            }
+        }
+        
+        // Extract frames from video
+        async function extractFrames(video, totalFrames, fps) {
+            const frames = [];
+            const canvas = document.createElement('canvas');
+            const ctx = canvas.getContext('2d');
+            
+            for (let i = 0; i < totalFrames; i++) {
+                const time = i / fps;
+                
+                // Seek to frame time
+                video.currentTime = time;
+                
+                // Wait for seek to complete
+                await new Promise(resolve => {
+                    video.onseeked = resolve;
+                });
+                
+                // Draw frame to canvas
+                canvas.width = video.videoWidth;
+                canvas.height = video.videoHeight;
+                ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+                
+                // Create image from canvas
+                const frame = new Image();
+                frame.src = canvas.toDataURL();
+                
+                // Wait for image to load
+                await new Promise(resolve => {
+                    frame.onload = resolve;
+                });
+                
+                frames.push(frame);
+            }
+            
+            return frames;
+        }
+        
+        // Create a sprite sheet from frames
+        function createSpriteSheet(frames, gridX, gridY) {
+            // Calculate dimensions - use 1024px as the maximum dimension
+            const maxDimension = 1024;
+            const originalFrameWidth = frames[0].width;
+            const originalFrameHeight = frames[0].height;
+            
+            // Calculate the maximum frame dimensions that will fit within 1024px
+            let frameWidth = Math.floor(maxDimension / gridX);
+            let frameHeight = Math.floor(frameWidth * (originalFrameHeight / originalFrameWidth));
+            
+            // If the height is too large, recalculate based on height constraint
+            if (frameHeight * gridY > maxDimension) {
+                frameHeight = Math.floor(maxDimension / gridY);
+                frameWidth = Math.floor(frameHeight * (originalFrameWidth / originalFrameHeight));
+            }
+            
+            // Ensure we don't exceed 1024px in either dimension
+            const sheetWidth = Math.min(frameWidth * gridX, maxDimension);
+            const sheetHeight = Math.min(frameHeight * gridY, maxDimension);
+            
+            // Adjust frame dimensions to fit exactly within the sheet
+            frameWidth = Math.floor(sheetWidth / gridX);
+            frameHeight = Math.floor(sheetHeight / gridY);
+            
+            // Create canvas for sprite sheet
+            const canvas = document.createElement('canvas');
+            canvas.width = sheetWidth;
+            canvas.height = sheetHeight;
+            const ctx = canvas.getContext('2d');
+            
+            // Draw frames to sprite sheet
+            for (let i = 0; i < frames.length; i++) {
+                const col = i % gridX;
+                const row = Math.floor(i / gridX);
+                const x = col * frameWidth;
+                const y = row * frameHeight;
+                
+                ctx.drawImage(frames[i], 0, 0, frames[i].width, frames[i].height, x, y, frameWidth, frameHeight);
+            }
+            
+            return {
+                canvas: canvas,
+                width: sheetWidth,
+                height: sheetHeight,
+                gridX: gridX,
+                gridY: gridY,
+                frameWidth: frameWidth,
+                frameHeight: frameHeight
+            };
+        }
+        
+        // Display a sprite sheet in the container
+        function displaySpriteSheet(spriteSheet, index) {
+            // Hide status message if it's the first sheet
+            if (index === 0) {
+                statusMessage.style.display = 'none';
+            }
+            
+            // Create image element
+            const img = document.createElement('img');
+            img.src = spriteSheet.canvas.toDataURL();
+            img.alt = `Sprite Sheet ${index + 1}`;
+            img.className = 'sprite-sheet';
+            
+            // Add click event to show in modal
+            img.addEventListener('click', () => {
+                modalImg.src = img.src;
+                modal.style.display = 'flex';
+            });
+            
+            // Add to container
+            canvasContainer.appendChild(img);
+        }
+        
+        // Start preview animation
+        function startPreviewAnimation() {
+            if (spriteSheets.length === 0) return;
+            
+            // Stop any existing animation
+            if (previewAnimationId) {
+                cancelAnimationFrame(previewAnimationId);
+            }
+            
+            const spriteSheet = spriteSheets[0];
+            const frameWidth = spriteSheet.frameWidth;
+            const frameHeight = spriteSheet.frameHeight;
+            
+            // Set preview canvas size
+            previewCanvas.width = frameWidth;
+            previewCanvas.height = frameHeight;
+            
+            let frameIndex = 0;
+            let lastFrameTime = 0;
+            const frameInterval = 1000 / fps;
+            
+            // Animation function
+            function animate(timestamp) {
+                if (!lastFrameTime) lastFrameTime = timestamp;
+                
+                const elapsed = timestamp - lastFrameTime;
+                
+                if (elapsed > frameInterval) {
+                    // Calculate frame position
+                    const sheetIndex = Math.floor(frameIndex / (spriteSheet.gridX * spriteSheet.gridY));
+                    const sheetFrameIndex = frameIndex % (spriteSheet.gridX * spriteSheet.gridY);
+                    
+                    if (sheetIndex < spriteSheets.length) {
+                        const currentSheet = spriteSheets[sheetIndex];
+                        const col = sheetFrameIndex % currentSheet.gridX;
+                        const row = Math.floor(sheetFrameIndex / currentSheet.gridX);
+                        
+                        // Clear and draw frame
+                        previewCtx.clearRect(0, 0, frameWidth, frameHeight);
+                        previewCtx.drawImage(
+                            currentSheet.canvas,
+                            col * frameWidth,
+                            row * frameHeight,
+                            frameWidth,
+                            frameHeight,
+                            0, 0,
+                            frameWidth,
+                            frameHeight
+                        );
+                        
+                        // Update frame index
+                        frameIndex = (frameIndex + 1) % (spriteSheets.length * spriteSheet.gridX * spriteSheet.gridY);
+                        lastFrameTime = timestamp;
+                    }
+                }
+                
+                previewAnimationId = requestAnimationFrame(animate);
+            }
+            
+            // Start animation
+            previewAnimationId = requestAnimationFrame(animate);
+            previewInfo.textContent = `Playing at ${fps.toFixed(1)} FPS`;
+        }
+        
+        // Download all sprite sheets as a ZIP file
+        function downloadAllSheetsAsZip() {
+            if (spriteSheets.length === 0) return;
+            
+            const zip = new JSZip();
+            const imgFolder = zip.folder("sprite-sheets");
+            
+            // Add each sprite sheet to the ZIP
+            spriteSheets.forEach((sheet, index) => {
+                const dataURL = sheet.canvas.toDataURL("image/png");
+                const base64Data = dataURL.split(',')[1];
+                imgFolder.file(`file.rbx ${index + 1}.png`, base64Data, {base64: true});
+            });
+            
+            // Generate the ZIP file and trigger download
+            zip.generateAsync({type: "blob"})
+                .then(function(content) {
+                    saveAs(content, "sprite-sheets.zip");
+                });
+        }
+        
+        // Download all sprite sheets individually
+        function downloadAllSheetsIndividually() {
+            if (spriteSheets.length === 0) return;
+            
+            // Create a temporary link for each download
+            spriteSheets.forEach((sheet, index) => {
+                const dataURL = sheet.canvas.toDataURL("image/png");
+                const link = document.createElement('a');
+                link.href = dataURL;
+                link.download = `file.rbx ${index + 1}.png`;
+                document.body.appendChild(link);
+                link.click();
+                document.body.removeChild(link);
+            });
+        }
+        
+        // Update info display
+        function updateInfoDisplay(width, height, gridX, gridY, frameDelay) {
+            dimensionsValue.textContent = `${width} × ${height}px`;
+            gridValue.textContent = `${gridX} × ${gridY}`;
+            delayValue.textContent = `${frameDelay}s`;
+        }
+        
+        // Update variables display
+        function updateVariablesDisplay() {
+            varGridX.textContent = currentGridX;
+            varGridY.textContent = currentGridY;
+            varPixelX.textContent = currentSheetWidth;  // ENTIRE SPRITESHEET X PIXELS
+            varPixelY.textContent = currentSheetHeight; // ENTIRE SPRITESHEET Y PIXELS
+            varDelay.textContent = currentDelay;
+            
+            // Show variables box
+            variablesBox.style.display = 'block';
+        }
+        
+        // Reset UI
+        function resetUI() {
+            // Clear sprite sheets
+            spriteSheets = [];
+            
+            // Clear container
+            canvasContainer.innerHTML = '';
+            statusMessage.style.display = 'block';
+            statusMessage.textContent = 'Generating sprite sheets...';
+            
+            // Reset preview
+            previewCtx.clearRect(0, 0, previewCanvas.width, previewCanvas.height);
+            previewInfo.textContent = 'Processing...';
+            
+            // Reset info display
+            dimensionsValue.textContent = '-';
+            gridValue.textContent = '-';
+            delayValue.textContent = '-';
+            
+            // Hide variables box
+            variablesBox.style.display = 'none';
+            
+            // Disable download buttons
+            downloadAllBtn.disabled = true;
+            downloadIndividualBtn.disabled = true;
+            
+            // Stop animation
+            if (previewAnimationId) {
+                cancelAnimationFrame(previewAnimationId);
+                previewAnimationId = null;
+            }
+        }
+    </script>
 <script src="assets/site.js"></script>
 </body>
 </html>
